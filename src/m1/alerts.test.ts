@@ -38,6 +38,13 @@ test("redactSecrets: secret env values, the healthcheck URL, RPC endpoints and U
   assert.match(out, /pair sbtc-stx/);
 });
 
+test("redactSecrets: a partial quote of a URL secret still loses its key segment", () => {
+  const env = { HEALTHCHECK_URL: "https://hc-ping.com/1234abcd-0000-4000-8000-feedfacecafe" };
+  const out = redactSecrets("posted to http://127.0.0.1/1234abcd-0000-4000-8000-feedfacecafe/fail", env);
+  assert.ok(!out.includes("1234abcd-0000"), out);
+  assert.match(out, /<HEALTHCHECK_URL>\/fail/);
+});
+
 test("formatAlertBody: header, fail lines first, DRILL label, capped length", () => {
   const b = formatAlertBody([info("kill"), fail("xyk-abort")], { t: "2026-12-02T00:00:00Z" });
   assert.deepEqual(b.split("\n"), ["deepstack agent 2026-12-02T00:00:00Z", "FAIL xyk-abort: d", "info kill: d"]);
@@ -91,4 +98,11 @@ test("feeReserveEvent, diskEvent, journalEvent", () => {
 test("freeBytes: a directory that doesn't exist yet reads its nearest existing parent", () => {
   const n = freeBytes("/tmp/does-not-exist-d1/journal");
   assert.ok(typeof n === "number" && n > 0);
+});
+
+test("the drill sends one of each D1 alert, all as fail", async () => {
+  const { DRILL_EVENTS } = await import("./alerts.js");
+  const d1 = ["drawdown-halt", "safety-halt", "circuit-breaker", "kill-long", "xyk-abort", "trade-cap", "fee-reserve-low", "disk-low", "journal-write-failed"];
+  assert.deepEqual(DRILL_EVENTS.map((e) => e.kind).sort(), [...d1].sort());
+  assert.ok(DRILL_EVENTS.every((e) => e.severity === "fail"));
 });

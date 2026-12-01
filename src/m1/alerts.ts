@@ -40,11 +40,22 @@ export function redactSecrets(text: string, env: NodeJS.ProcessEnv = process.env
   const values = Object.entries(env)
     .filter(([k, v]) => secretName.test(k) && typeof v === "string" && v.length >= 8)
     .flatMap(([k, v]) => v!.split(",").map((part) => [k, part.trim()] as const))
+    // A URL-valued secret: its long path segments too (the healthcheck's UUID is the capability,
+    // and an RPC key can sit in the path), so a partial quote of the URL can't carry it out.
+    .flatMap(([k, v]) => [[k, v] as const, ...urlSegments(v).map((seg) => [k, seg] as const)])
     .filter(([, v]) => v.length >= 8)
     .sort((a, b) => b[1].length - a[1].length); // longest first, so a prefix can't leave a tail behind
   for (const [k, v] of values) out = out.split(v).join(`<${k}>`);
   // Userinfo and query strings of any remaining URL.
   return out.replace(/\b(https?:\/\/)(?:[^\s/@]+@)?([^\s?#]+)\?[^\s]*/g, "$1$2?…").replace(/\b(https?:\/\/)[^\s/@]+@/g, "$1");
+}
+
+function urlSegments(v: string): string[] {
+  try {
+    return new URL(v).pathname.split("/").filter((seg) => seg.length >= 16);
+  } catch {
+    return [];
+  }
 }
 
 /** The ping body: a header line, then fail lines before info lines. Redacted and length-capped. */
@@ -141,3 +152,19 @@ export function envPositive(name: string, dflt: number): number {
   const v = Number(process.env[name]);
   return Number.isFinite(v) && v > 0 ? v : dflt;
 }
+
+/**
+ * One example of each alert the agent raises on its own (roadmap D1), for the attended drill
+ * (alert-drill-cli.ts). alerts.test.ts checks that it covers every D1 kind.
+ */
+export const DRILL_EVENTS: SafetyEvent[] = [
+  { kind: "drawdown-halt", severity: "fail", detail: "session drawdown 16.00% > 15.00% limit" },
+  { kind: "safety-halt", severity: "fail", detail: "price divergence 6.10% > 5.00% band (possible manipulation) (for 4 cycles)" },
+  { kind: "circuit-breaker", severity: "fail", detail: "5 failures in a row ≥ 5: no new trades until a cycle succeeds" },
+  { kind: "kill-long", severity: "fail", detail: "KILL engaged for 24.0 h (alert after 24 h): no trading in that time. Clear it, or confirm it stays." },
+  { kind: "xyk-abort", severity: "fail", detail: "XYK swap-y-for-x: 0x… ended abort_by_post_condition" },
+  { kind: "trade-cap", severity: "fail", detail: "--max-trades 1000 reached (1000 trades): the XYK leg only observes until it is raised" },
+  { kind: "fee-reserve-low", severity: "fail", detail: "native STX 42 is below the 50 STX fee reserve" },
+  { kind: "disk-low", severity: "fail", detail: "350 MB free where the journal is written (alert below 500 MB)" },
+  { kind: "journal-write-failed", severity: "fail", detail: "1 journal line(s) not written (last: ENOSPC): the audit trail has a gap" },
+];
