@@ -32,7 +32,7 @@ still worth a plan rather than assuming it'll never need to move.
   the agent) outweighs the benefit for a key already scoped to pilot inventory only.
   Revisit if this moves from a fixed-term pilot to a standing deployment. *Update
   (2026-11): the pilot is over and the agent is a standing deployment; the key was rotated
-  in November 2026 with the procedure below. A routine rotation schedule has not been set
+  on 11 November 2026 with the procedure below. A routine rotation schedule has not been set
   yet.*
 - **Triggered:** rotate immediately on any suspected VPS compromise, any operator
   access change you can't fully account for, or any sign the key material left this box.
