@@ -13,7 +13,8 @@ While the freeze is in force:
 What **is** allowed, through the normal process below:
 - changes that only tighten safety (fail closed, extra checks, monitoring, alerting);
 - fixes for assessed findings;
-- tests, documentation, deploy hardening and tooling.
+- tests, documentation, deploy hardening and tooling;
+- **trend mode (capital preservation)**, as a safety-tightening change: it only ever moves toward USDCx, and back to at most today's 30% risk share, never above today's exposure. Its live path is still a sensitive change (§3, both founders), and goes live only after the thin-pool exit finding (R90-1) is fixed and the exit capacity it logs in observe mode supports the switch.
 
 The freeze ends only by a written decision of both founders, recorded in this file, citing the gate evidence.
 
@@ -25,11 +26,14 @@ Any change that affects:
 - contract behaviour (`contracts/`, `clarinet/`);
 - deposits or withdrawals (`owner-withdraw-cli.ts`, `vault-*`);
 - deployment or CI (`deploy/`, `.github/`, `package.json`, `package-lock.json`);
-- **runtime configuration on the server**, i.e. any `.env` value that changes behaviour (the `DLMM_*` values, caps, `--live` flags).
+- **runtime configuration on the server**, i.e. any `.env` value that changes behaviour (the `DLMM_*` values, caps, `--live` flags);
+- **attended capital moves that add exposure**: re-depositing into a venue, or allocating owner capital to a venue (`m1:flow -- allocate`, releasing a hold).
+
+Attended capital moves that **reduce** exposure (withdrawing a venue's position to the wallet, setting a hold, an owner withdrawal) are not sensitive. They are allowed with KILL engaged and a deploy-log entry (§5).
 
 ## 3. Rules for sensitive changes
 
-1. **Through a pull request**, never a direct push. `main` is protected: CI must be green, and one approving review is needed from a code owner **other than the author** (`.github/CODEOWNERS`).
+1. **Through a pull request**, never a direct push. `main` is protected: CI must be green, and one approving review is needed from a code owner **other than the author** (`.github/CODEOWNERS`). Until branch protection requires a code-owner review, this rule holds by agreement, not by enforcement.
 2. **The PR states the live behaviour change** in one plain paragraph: what the agent will do differently, and why that is equal or safer. "No behaviour change" must be stated when true.
 3. **Tests first:** a regression test that fails without the change, plus the full suites (`npm test`, `npm run typecheck`, `cd clarinet && npm test`).
 4. **Deploy only a merged, CI-green commit**, by SHA. The deployer records the SHA, time and reason in the deploy log (§5).
@@ -38,7 +42,7 @@ Any change that affects:
    - re-running the full Clarinet suite and the invariant runs;
    - an update to the design note;
    - before any mainnet deployment, an outside review of the exact commit.
-7. **Neither founder approves their own sensitive change.** The security lead does not approve her own security tooling alone, and the operator does not deploy his own unreviewed change.
+7. **Neither founder approves their own sensitive change.** The security lead does not approve their own security tooling alone, and the operator does not deploy their own unreviewed change.
 
 ## 4. Emergency changes
 
@@ -52,7 +56,7 @@ When funds are at risk:
 Kept privately, for example in the shared tracker. One line per deploy or configuration change:
 
 ```
-<UTC time> | <deployed SHA or config change> | <PR / reason> | deployed by | approved by | result (healthy report time)
+<UTC time> | <deployed SHA, config change or capital move> | <PR / reason> | deployed by | approved by | result (healthy report time)
 ```
 
 ## 6. Review of this policy
