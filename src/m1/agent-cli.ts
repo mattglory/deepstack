@@ -4,7 +4,8 @@
 // Each cycle: safety gate → (if LP enabled) move toward target LP allocation →
 // else rebalance free inventory toward the target x/y value split via swaps.
 // OBSERVE by default; LIVE requires --live AND --yes-mainnet, mainnet-only, caps,
-// fee headroom, and per-tx confirmation, capped at --max-trades per run.
+// fee headroom, and per-tx confirmation, capped at --max-trades successful XYK trades over the
+// agent's lifetime (persisted, journal/xyk-trades.json).
 //
 //   npm run m1:agent
 //   PAIR=stx-aeusdc npm run m1:agent -- --interval 60
@@ -23,6 +24,10 @@ import {
 } from "./actions.js";
 import { decide, decideLp, tradableInventory, worthTrading, defaultParams, bandBpsFromVol, exceedsPoolShare, decideExecTiming, dlmmLiveGate, xykLiveGate, flashLiveGate, useFlashRoute, FLASH_RECEIVER_ADDS_CAPACITY, nextDlmmCounters, nextFlashCounters, type Inventory, type AgentParams } from "./agent.js";
 import { loadDlmmCounters, saveDlmmCounters } from "./dlmm-failstreak-state.js";
+import { xykHoldReasonForPendingReadd, loadPending, pendingStatePath } from "./dlmm-pending-state.js";
+import { allocate, pendingReaddClaims, reservationAlert, xykInventory, STX as STX_KEY } from "./reservation.js";
+import { readOwnerClaims } from "./owner-claims.js";
+import { existsSync as fileExists } from "node:fs";
 import { loadFlashCounters, saveFlashCounters } from "./flash-failstreak-state.js";
 import { flashRebalanceOnce } from "../m2/flash-rebalance-exec.js";
 import { defaultExperimentConfig, loadExperimentState, saveExperimentState, experimentDecision, recordRebalance } from "./experiment.js";
@@ -31,20 +36,26 @@ import { scanStstxGap } from "./ststx-gap.js";
 import { recenterOnce, resolveToken, stxPriceUsd, ftBalance, dlmmVol, pinnedHalfWidth } from "./dlmm-recenter-exec.js";
 import { readUserPosition } from "./dlmm-position.js";
 import { loadDeposit, feesEarned } from "./dlmm-fees.js";
-import { DLMM_POOLS, readDlmmState } from "./dlmm-read.js";
+import { DLMM_POOLS, readDlmmState, pinMismatch } from "./dlmm-read.js";
+import { isKilled } from "./kill.js";
 import { tuneParams, type MarketState, type TunedParams } from "./ai/tune.js";
 import { getExternalMid, assessSafety, defaultSafetyParams, type SafetyResult } from "./safety.js";
 import { checkNonceSafety } from "./nonce-safety.js";
-import { recordSample, loadHistory, adjustLpBasis, currentDrawdown, loadCapitalFlows, withdrawnStx } from "./metrics.js";
+import { recordSample, loadHistory, adjustLpBasis, currentDrawdown, loadCapitalFlows, withdrawnStx, withdrawnUsd, loadWalletMigrations } from "./metrics.js";
+import { loadXykTrades, saveXykTrades, loadDrawdownBaseline, saveDrawdownBaseline, baselineMismatch, drawdownBaselinePath, drawdownInputs } from "./risk-state.js";
 import { decideAllocation, defaultAllocationParams, type Regime } from "./allocation.js";
 import { decideHaven, defaultHavenParams } from "./haven.js";
+import { trendObserveStep } from "./trend-io.js";
+import { cacheAfterDeposit, checkEmptyPosition } from "./dlmm-value-guard.js";
 import { realizedVolDaily } from "./lvr.js";
 import { appendJournal, pingHealthcheck } from "./journal.js";
 import { publishMetrics, isPublishConfigured } from "./publish.js";
-import { withRpc } from "./rpc.js";
+import { withRpc, hiroFetch, atChainTip, currentChainTip } from "./rpc.js";
 import { findArb } from "./arb.js";
 import { paperPnl, btcFundingRate8h } from "./hedged-paper.js";
 import { createSupervisor, briefError, type Supervisor } from "./supervise.js";
+import { realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 
 // Per-tick journal record (audit trail); assembled across act()/refuse()/broadcastResult()
 // and flushed once per tick in step(). See src/m1/journal.ts.
@@ -81,7 +92,7 @@ async function waitForTx(txid: string) {
     await sleep(5000);
     try {
       const j = await withRpc(async (base) => {
-        const r = await fetch(`${base}/extended/v1/tx/${txid}`);
+        const r = await hiroFetch(base)(`${base}/extended/v1/tx/${txid}`); // aborted on timeout (C2)
         if (!r.ok) throw new Error(`tx fetch → ${r.status}`);
         return (await r.json()) as { tx_status?: string; tx_result?: { repr?: string } };
       });
@@ -115,6 +126,8 @@ interface Snapshot {
   yReserve: number;
   poolFeeBps: number;
   market: MarketState;
+  xykShare?: { x: bigint; y: bigint } | null; // the XYK's reservation share this cycle (reservationCycle)
+  chainTipHeight?: number; // the block every chain read in this snapshot is pinned to (R105-1)
 }
 
 // Value of the DLMM position (if any) PLUS any free (non-DLMM-locked) balance of the pair's
@@ -146,8 +159,10 @@ interface Snapshot {
 // dlmmValueY/freeUsdcxValueY/stxUsd every successful tick) before ever falling back to 0.
 let lastDlmmValueY = 0;
 let lastFreeUsdcxValueY = 0;
+let lastFreeUsdcxBase: bigint | null = null; // raw free USDCx, for the reservation shadow log
 let lastUsdPerStx = 0;
 let lazyInitDone = false;
+let emptyPositionStreak = 0; // consecutive empty position reads against a deposit record (dlmm-value-guard.ts)
 
 function lazyInitFromDisk(): void {
   if (lazyInitDone) return;
@@ -174,7 +189,12 @@ async function dlmmPositionValueY(w: Wallet, xToken: Token, midXinY: number): Pr
     const poolDef = DLMM_POOLS.find((p) => p.key === pairKey);
     if (!poolDef) return { dlmmValueY: 0, freeUsdcxValueY: 0, usdPerStx: 0 };
     const st = await readDlmmState(poolDef);
-    if (!st) return last;
+    if (!st) {
+      // readDlmmState returns null on any error, including a node without the pinned block
+      // (rpc.ts atChainTip): say so, so a lagging node is visible on this path too (review R111-2).
+      console.warn(`  [dlmm-value] pool read returned nothing${currentChainTip() ? " at the pinned block" : ""}, reusing last known values (dlmm ${last.dlmmValueY.toFixed(2)}, free-y ${last.freeUsdcxValueY.toFixed(2)})`);
+      return last;
+    }
     // Recorded for the bin-based vol series (dlmm-recenter.ts binSeriesVolDaily). Taken from a
     // successful pool read only; on any failure below the reused `last` carries no bin, so a
     // stale value can never enter the series.
@@ -184,6 +204,20 @@ async function dlmmPositionValueY(w: Wallet, xToken: Token, midXinY: number): Pr
       return last;
     }
     const [pos, xTok, yTok] = await Promise.all([readUserPosition(poolDef, w.address), resolveToken(st.xToken), resolveToken(st.yToken)]);
+    const mismatch = pinMismatch(poolDef, st, xTok, yTok); // C4: never value with RPC-substituted tokens/decimals
+    if (mismatch) {
+      console.warn(`  [dlmm-value] ⛔ pool does not match its pinned definition (${mismatch}) — skipping DLMM valuation this tick`);
+      return last;
+    }
+    // An empty position while our own deposit record says we hold one: a read from before the add
+    // (2026-11-21), handled like a failed read (dlmm-value-guard.ts).
+    const empty = checkEmptyPosition(pos.bins.length, loadDeposit(), pairKey, w.address, emptyPositionStreak);
+    emptyPositionStreak = empty.streak;
+    if (empty.warn) console.warn(`  [dlmm-value] ${empty.warn}`);
+    if (empty.stale) {
+      appendJournal({ t: new Date().toISOString(), type: "dlmm-value-stale", reason: empty.warn, reused: last });
+      return last;
+    }
     const usdPerStx = await stxPriceUsd();
     lastUsdPerStx = usdPerStx;
     const xValueY = (Number(pos.totalX) / 10 ** xTok.decimals) * midXinY;
@@ -191,6 +225,7 @@ async function dlmmPositionValueY(w: Wallet, xToken: Token, midXinY: number): Pr
     lastDlmmValueY = xValueY + yValueY;
 
     const freeYBase = await ftBalance(w.address, `${yTok.principal}::${yTok.asset}`);
+    lastFreeUsdcxBase = freeYBase;
     lastFreeUsdcxValueY = Number(freeYBase) / 10 ** yTok.decimals / usdPerStx;
 
     // Fees actually earned, from the recorded deposit and this read of the bins (dlmm-fees.ts).
@@ -205,6 +240,67 @@ async function dlmmPositionValueY(w: Wallet, xToken: Token, midXinY: number): Pr
   } catch (err) {
     console.warn(`  [dlmm-value] read failed, reusing last known values (dlmm ${last.dlmmValueY.toFixed(2)}, free-y ${last.freeUsdcxValueY.toFixed(2)}): ${briefError((err as Error).message)}`);
     return last;
+  }
+}
+
+// A pending DLMM re-add's withdrawn tokens, in human units, for the sample (the dashboard shows
+// them as the DLMM's, not as free balance). Primary pair only; empty when there is none.
+const PENDING_DECIMALS: Record<string, [number, number]> = { "sbtc-usdcx": [8, 6], "stx-usdcx": [6, 6], "ststx-stx": [6, 6] };
+function pendingReaddAmounts(): { dlmmPendingX?: number; dlmmPendingY?: number } {
+  const p = loadPending();
+  const dec = p ? PENDING_DECIMALS[p.pair] : undefined; // the pinned decimals once #56's pins land
+  if (!p || !dec || p.pair !== process.env.DLMM_OBSERVE_PAIR) return {};
+  return { dlmmPendingX: Number(p.xBase) / 10 ** dec[0], dlmmPendingY: Number(p.yBase) / 10 ** dec[1] };
+}
+
+// Reservation (docs/WALLET_RESERVATION_DESIGN.md). Stage 1 logged what each venue WOULD be allowed
+// to spend under per-venue claims; stage 2 (RESERVATION_MODE=enforce-xyk, the default) makes the XYK
+// step size from that share (act -> xykInventory). "shadow" goes back to logging only. Returns the
+// XYK's share, or null if it couldn't be computed (the XYK then sizes from nothing: fail closed).
+// Journals one "reservation" record per cycle; never throws into the cycle.
+const reservationMode = (): "shadow" | "enforce-xyk" => (process.env.RESERVATION_MODE === "shadow" ? "shadow" : "enforce-xyk");
+let overclaimStreak = 0; // consecutive cycles with an over-claim (reservationAlert)
+let ownTxLastCycle = false; // the previous cycle sent a transaction of ours (the one-cycle grace)
+function reservationCycle(snap: Snapshot): { share: { x: bigint; y: bigint } | null; alert: string | null } {
+  try {
+    const cfg = activePool();
+    const key = (t: Token) => (t.native ? STX_KEY : `${t.address}.${t.name}::${t.asset}`);
+    const wallet: Record<string, bigint> = { [STX_KEY]: snap.nativeStxMicro, [key(cfg.x)]: snap.inv.xBase };
+    const primary = DLMM_POOLS.find((p) => p.key === process.env.DLMM_OBSERVE_PAIR);
+    if (primary && lastFreeUsdcxBase !== null) wallet[`${primary.pin.yToken}::${primary.pin.yAsset}`] = lastFreeUsdcxBase;
+    const path = pendingStatePath();
+    const pending = loadPending(path);
+    const unreadable = !pending && fileExists(path) ? [path] : [];
+    const pin = pending ? DLMM_POOLS.find((p) => p.key === pending.pair)?.pin : undefined;
+    const owner = readOwnerClaims(); // unallocated deposits and owner holds: nothing trades them
+    const claims = [...pendingReaddClaims(pending, pin, path), ...owner.claims];
+    const a = allocate(wallet, claims, { [STX_KEY]: stxFeeReserveUstx() }, [...unreadable, ...owner.unreadable]);
+    const used = tradableInventory(snap.inv, !!cfg.y.native, stxFeeReserveUstx(), !!cfg.x.native);
+    const xykWould = { x: a.available.xyk[key(cfg.x)] ?? 0n, y: a.available.xyk[key(cfg.y)] ?? 0n };
+    const differs = xykWould.x !== used.xBase || xykWould.y !== used.yBase;
+    const al = reservationAlert(a.problems, overclaimStreak, ownTxLastCycle);
+    overclaimStreak = al.streak;
+    const mode = reservationMode();
+    if (differs || a.problems.length) {
+      console.log(
+        `  [reservation ${mode}] XYK ${mode === "shadow" ? "would see" : "sizes from"} ${xykWould.x} ${cfg.x.symbol} + ${xykWould.y} ${cfg.y.symbol} (sizes from ${used.xBase} + ${used.yBase} today)` +
+          (claims.length ? ` | claims: ${claims.map((c) => `${c.venue} ${c.amount} ${c.asset.split("::").pop()}`).join(", ")}` : "") +
+          (a.problems.length ? ` | ⚠ ${a.problems.join("; ")}${al.alert ? "" : " (first cycle after our own transaction: skipped quietly)"}` : ""),
+      );
+    }
+    appendJournal({
+      t: new Date().toISOString(), type: "reservation", mode,
+      wallet: Object.fromEntries(Object.entries(wallet).map(([k, v]) => [k, v.toString()])),
+      claims: claims.map((c) => ({ ...c, amount: c.amount.toString() })),
+      xykWould: { x: xykWould.x.toString(), y: xykWould.y.toString() },
+      xykUses: { x: used.xBase.toString(), y: used.yBase.toString() },
+      differs, problems: a.problems, ...(al.alert ? { alert: "reservation" } : {}),
+    });
+    return { share: xykWould, alert: al.alert ? a.problems.join("; ") : null };
+  } catch (err) {
+    console.warn(`  [reservation] could not compute (${briefError((err as Error).message)}); the XYK sizes from nothing this cycle`);
+    appendJournal({ t: new Date().toISOString(), type: "reservation", error: (err as Error).message });
+    return { share: null, alert: `reservation could not be computed: ${(err as Error).message}` };
   }
 }
 
@@ -354,6 +450,7 @@ async function act(
     mode: canTrade ? "live" : "observe",
     mid: +s.midXinY.toFixed(4),
     ext: s.externalMid ? +s.externalMid.toFixed(4) : null,
+    ...(s.chainTipHeight !== undefined ? { tip: s.chainTipHeight } : {}),
     portfolioY: +s.portfolioY.toFixed(4),
     lpValueY: +s.lpValueY.toFixed(4),
     safe: safety.safe,
@@ -391,6 +488,7 @@ async function act(
     dlmmActiveBin: s.dlmmActiveBin,
     dlmmBinStep: s.dlmmBinStep,
     dlmmFeesUsdcx: s.dlmmFeesUsdcx,
+    ...pendingReaddAmounts(),
     portfolioY: s.portfolioY,
     safe: safety.safe,
     poolX: s.xReserve,
@@ -400,6 +498,13 @@ async function act(
     console.log(`  ⛔ SAFETY HALT — ${safety.reasons.join("; ")} (no trading this cycle)`);
     return false;
   }
+  // A pending DLMM re-add's tokens are in this wallet and look like free XYK inventory: hold.
+  const pendingHold = xykHoldReasonForPendingReadd();
+  if (pendingHold) {
+    console.log(`  ⏸ XYK hold: ${pendingHold}`);
+    tickJournal.lpDecision = { action: "none", reason: "DLMM re-add pending" };
+    return false;
+  }
 
   const opts = {
     senderKey: w.key,
@@ -407,11 +512,15 @@ async function act(
     broadcast: true,
     slippageBps: params.slippageBps,
     feeMicroStx: FEE_USTX,
+    refMidXinY: s.externalMid ?? undefined, // floors swap min-outs by the reference (C5)
   };
 
   // Free inventory minus the native-STX fee reserve: neither rule below may spend the gas the
   // agent needs for its next transactions (tradableInventory, agent.ts).
-  const inv = tradableInventory(s.inv, !!y.native, stxFeeReserveUstx(), !!x.native);
+  // Stage 2: the XYK sizes only from its reservation share, never more than the wallet less the fee
+  // reserve. In shadow mode it sizes as before. portfolioY still counts everything.
+  const tradable = tradableInventory(s.inv, !!y.native, stxFeeReserveUstx(), !!x.native);
+  const inv = reservationMode() === "shadow" ? tradable : xykInventory(tradable, s.xykShare ?? null);
 
   // 1) LP allocation (earns the pool fee) — only if enabled.
   if (params.targetLpFraction > 0) {
@@ -441,6 +550,7 @@ async function act(
       if (w.network !== "mainnet") return refuse("not mainnet");
       const nativeNeed = FEE_USTX + (lp.action === "add-liquidity" && x.native ? lp.xBase : 0n);
       if (s.nativeStxMicro < nativeNeed) return refuse("insufficient native STX for fee");
+      if (isKilled()) return refuse("kill switch engaged"); // re-checked right before the broadcast (C8)
       console.log("  → broadcasting…");
       const built =
         lp.action === "add-liquidity"
@@ -534,6 +644,7 @@ async function act(
       flashFailStreakLimit: flashCtx.failStreakLimit,
       flashAttempts: flashCtx.attempts,
       maxTrades: flashCtx.maxTrades,
+      network: w.network,
     });
     if (flashLive) {
       try {
@@ -563,6 +674,7 @@ async function act(
   const inputNative = d.action === "swap-y-for-x" ? y.native : x.native;
   const nativeNeed = FEE_USTX + (inputNative ? d.amountBase : 0n);
   if (s.nativeStxMicro < nativeNeed) return refuse("insufficient native STX for amount + fee");
+  if (isKilled()) return refuse("kill switch engaged"); // re-checked right before the broadcast (C8)
   console.log("  → broadcasting…");
   const built =
     d.action === "swap-y-for-x"
@@ -634,7 +746,20 @@ function applyAllocation(
   };
 }
 
-async function main() {
+// The STX price recorded in the telemetry sample nearest to `t` (0 if none): used once, to give a
+// baseline saved before it carried a USD value the price of its own time.
+function stxUsdNear(t: string): number {
+  const at = Date.parse(t);
+  let best = 0, bestGap = Infinity;
+  for (const s of loadHistory()) {
+    if (!((s.stxUsd ?? 0) > 0)) continue;
+    const gap = Math.abs(Date.parse(s.t) - at);
+    if (gap < bestGap) { bestGap = gap; best = s.stxUsd as number; }
+  }
+  return bestGap <= 6 * 3600_000 ? best : 0; // within 6 hours, or not at all
+}
+
+export async function main() {
   const f = flags();
   const live = f.live && f.yesMainnet;
   const cfg = activePool();
@@ -649,7 +774,11 @@ async function main() {
   if (params.targetLpFraction > 0)
     console.log(`LP enabled: target ${(params.targetLpFraction * 100).toFixed(0)}% of portfolio`);
 
-  let trades = 0;
+  // Lifetime XYK trade count behind --max-trades, persisted (risk-state.ts, C1 / DSA-07): a
+  // restart used to start it at 0 and re-arm the whole budget. Unreadable file = budget
+  // exhausted (observe-only). Operator reset: delete journal/xyk-trades.json.
+  const xykLoad = loadXykTrades();
+  let { trades } = xykLoad;
   // Sep 21 2026: a bad min-dlp guard made every DLMM add abort, and nothing stopped the agent
   // retrying it every cycle — 15 failed broadcasts over ~7 hours before a human noticed and
   // killed it by hand. Root cause is now fixed (see dlmm-recenter-exec.ts's per-bin min-dlp),
@@ -666,16 +795,50 @@ async function main() {
   // be exceeded just by restarting. A human clears dlmmFailStreak explicitly by deleting (or
   // editing) the state file — an ordinary restart no longer clears either counter. The
   // transition rules themselves (nextDlmmCounters, agent.ts) are unit-tested separately.
-  let { failStreak: dlmmFailStreak, recenters: dlmmRecenters } = loadDlmmCounters();
+  const dlmmLoad = loadDlmmCounters();
+  let { failStreak: dlmmFailStreak, recenters: dlmmRecenters } = dlmmLoad;
   const DLMM_FAIL_STREAK_LIMIT = Math.max(1, Number(process.env.DLMM_FAIL_STREAK_LIMIT ?? 2));
   // Same restart-survival discipline for the autonomous flash-rebalance path (OFF by default
   // via FLASH_LIVE) — a drift correction too large for the direct-swap cap uses FlashStack's
   // flash loan instead of a plain swap, gated by flashLiveGate() exactly like DLMM's gate.
-  let { failStreak: flashFailStreak, attempts: flashAttempts } = loadFlashCounters();
+  const flashLoad = loadFlashCounters();
+  let { failStreak: flashFailStreak, attempts: flashAttempts } = flashLoad;
   const FLASH_FAIL_STREAK_LIMIT = Math.max(1, Number(process.env.FLASH_FAIL_STREAK_LIMIT ?? 2));
   let i = 0;
+  // Drawdown baseline for the 15% halt, persisted (risk-state.ts, C1 / DSA-07): a restart used to
+  // re-baseline at the current, possibly post-loss, value. Taken once, at the first successful
+  // read with no baseline file; kept across restarts and across recorded key rotations; owner
+  // withdrawals recorded after sessionStartT are added back below. An unreadable file, or one
+  // for another pair / an unrelated wallet, is NOT replaced: every cycle halts (baselineProblem)
+  // until a human inspects it. Operator reset: delete journal/drawdown-baseline.json.
   let sessionStart = 0;
   let sessionStartT = ""; // when sessionStart was read: withdrawals after it are added back
+  let sessionStartUsd: number | undefined; // the baseline in USD, when known (drawdownInputs)
+  let baselineProblem: string | null = null;
+  const storedBaseline = loadDrawdownBaseline();
+  if (storedBaseline.kind === "corrupt") {
+    baselineProblem = `unreadable (${storedBaseline.why})`;
+  } else if (storedBaseline.kind === "ok") {
+    const b = storedBaseline.baseline;
+    baselineProblem = baselineMismatch(b, cfg.key, w.address, loadWalletMigrations());
+    if (baselineProblem === null) {
+      sessionStart = b.portfolioY;
+      sessionStartUsd = b.portfolioUsd;
+      sessionStartT = b.t;
+      if (b.wallet !== w.address) saveDrawdownBaseline({ ...b, wallet: w.address }); // followed a recorded rotation
+      console.log(`drawdown baseline: ${b.portfolioY} ${cfg.y.symbol} since ${b.t} (persisted)`);
+    }
+  }
+  // State files that fail closed and need a human to clear them. Unlike an ordinary safety halt
+  // (which clears itself when the condition passes), these never clear on their own, so every
+  // cycle journals "risk-state-unreadable" and pings the healthcheck "fail" until they are fixed.
+  const riskStateProblems = [
+    ...(xykLoad.corrupt ? ["XYK trade count unreadable (budget treated as exhausted)"] : []),
+    ...(baselineProblem ? [`drawdown baseline unusable: ${baselineProblem}`] : []),
+    ...(dlmmLoad.corrupt ? ["DLMM fail-streak state unreadable (treated as tripped)"] : []),
+    ...(flashLoad.corrupt ? ["flash fail-streak state unreadable (treated as tripped)"] : []),
+  ];
+  if (baselineProblem) console.error(`⛔ DRAWDOWN BASELINE UNUSABLE — ${baselineProblem}. All trading halts until a human inspects and deletes ${drawdownBaselinePath()}.`);
   // Forward reference: the supervisor is created after step() below (it wraps step itself),
   // but step's own circuit-breaker check needs its live streak. Assigned once, right after
   // creation, before runStep() ever calls step() — closures capture the variable, not its
@@ -696,10 +859,36 @@ async function main() {
     let dlmmFailedThisTick = false;
     // Same role as dlmmFailedThisTick, for the autonomous flash-rebalance path below.
     let flashFailedThisTick = false;
-    const snap = await readMarket(w);
-    if (sessionStart === 0) {
+    let reservationAlertThisTick = false; // an unreadable claim file, or an over-claim not explained by our own last transaction
+    // Every chain read in the snapshot at one block (rpc.ts atChainTip, review R105-1): on
+    // 2026-11-21 reads from two heights valued the DLMM position as empty and the halt fired.
+    const snap: Snapshot = await atChainTip(async (tip) => ({ ...(await readMarket(w)), chainTipHeight: tip.height }));
+    const reservation = reservationCycle(snap);
+    snap.xykShare = reservation.share;
+    if (reservation.alert) reservationAlertThisTick = true;
+    let ownTxThisCycle = false;
+    if (sessionStart === 0 && baselineProblem === null && snap.portfolioY > 0) {
       sessionStart = snap.portfolioY;
       sessionStartT = new Date().toISOString();
+      sessionStartUsd = snap.usdPerStx > 0 ? snap.portfolioY * snap.usdPerStx : undefined;
+      saveDrawdownBaseline({ portfolioY: sessionStart, t: sessionStartT, pair: cfg.key, wallet: w.address, ...(sessionStartUsd ? { portfolioUsd: sessionStartUsd } : {}) });
+      // Audit trail (assessment R3-1): a missing baseline file looks exactly like a fresh install,
+      // so deleting it (the documented reset) or losing journal/ re-baselines the 15% halt at the
+      // current value. Every new baseline is therefore journalled and pinged, so a reset is
+      // never silent and always has a timestamped record next to the agent's other events.
+      console.error(`⚠ NEW DRAWDOWN BASELINE: ${sessionStart} ${cfg.y.symbol}${sessionStartUsd ? ` (${sessionStartUsd.toFixed(2)} USD)` : ""} for ${w.address} (${cfg.key}). If this is not a fresh install, the previous baseline was reset.`);
+      appendJournal({ t: sessionStartT, type: "drawdown-baseline-set", portfolioY: sessionStart, ...(sessionStartUsd ? { portfolioUsd: sessionStartUsd } : {}), pair: cfg.key, wallet: w.address });
+    } else if (sessionStart > 0 && sessionStartUsd === undefined && baselineProblem === null) {
+      // A baseline saved before it carried a USD value: give it one from the STX price recorded
+      // nearest its own time, so the starting point is kept (not re-taken after any loss).
+      const usd = stxUsdNear(sessionStartT);
+      if (usd > 0) {
+        sessionStartUsd = sessionStart * usd;
+        const stored = loadDrawdownBaseline();
+        if (stored.kind === "ok") saveDrawdownBaseline({ ...stored.baseline, portfolioUsd: sessionStartUsd });
+        console.log(`drawdown baseline: ${sessionStartUsd.toFixed(2)} USD (from ${sessionStart.toFixed(2)} ${cfg.y.symbol} at that time's STX price)`);
+        appendJournal({ t: new Date().toISOString(), type: "drawdown-baseline-usd", portfolioY: sessionStart, portfolioUsd: sessionStartUsd, since: sessionStartT });
+      }
     }
     if (i % f.tuneEvery === 0) {
       const tuned = await tuneParams(snap.market, defaultParams());
@@ -758,14 +947,28 @@ async function main() {
         externalMid: snap.externalMid,
         poolActive: snap.poolActive,
         // An owner withdrawal since the session started is not a loss (capital-flow-cli.ts).
-        portfolioStx: snap.portfolioY + withdrawnStx(loadCapitalFlows(), sessionStartT, null),
-        sessionStartStx: sessionStart,
+        // Compared in USD when the baseline has a USD value (drawdownInputs): in STX terms an STX
+        // rally alone read as a loss on capital that is mostly sBTC and USDCx.
+        ...(() => {
+          const flows = loadCapitalFlows();
+          const d = drawdownInputs({ portfolioY: sessionStart, portfolioUsd: sessionStartUsd }, snap.portfolioY, withdrawnStx(flows, sessionStartT, null), snap.usdPerStx,
+            { stxOnlyY: withdrawnStx(flows, sessionStartT, null, { stxOnly: true }), usd: withdrawnUsd(flows, sessionStartT, null) });
+          return { portfolioStx: d.now, sessionStartStx: d.start };
+        })(),
       },
       defaultSafetyParams(),
     );
+    if (baselineProblem) {
+      safety.safe = false;
+      safety.reasons.push(`drawdown baseline unusable: ${baselineProblem} (delete the file to re-baseline)`);
+    }
     try {
       const flashCtx = { live, circuitOk, failStreak: flashFailStreak, failStreakLimit: FLASH_FAIL_STREAK_LIMIT, attempts: flashAttempts, maxTrades: f.maxTrades };
-      if (await act(w, snap, params, xykLiveGate({ live, circuitOk, trades, maxTrades: f.maxTrades }), sessionStart, f.interval, safety, flashCtx)) trades++;
+      if (await act(w, snap, params, xykLiveGate({ live, circuitOk, trades, maxTrades: f.maxTrades }), sessionStart, f.interval, safety, flashCtx)) {
+        ownTxThisCycle = true;
+        trades++;
+        saveXykTrades(trades);
+      }
       const flash = tickJournal.flash as { attempted?: boolean; executed?: boolean } | undefined;
       if (flash?.attempted) {
         ({ failStreak: flashFailStreak, attempts: flashAttempts } = nextFlashCounters(
@@ -776,6 +979,7 @@ async function main() {
         if (!flash.executed) flashFailedThisTick = true;
       }
     } finally {
+      if (riskStateProblems.length) Object.assign(tickJournal, { alert: "risk-state-unreadable", riskStateProblems });
       appendJournal(tickJournal); // one journal line per tick, whatever happened
       // Cross-pool spread observations (read-only) — the dataset that decides whether
       // atomic cross-venue arb is worth building. See crosspool.ts.
@@ -822,6 +1026,7 @@ async function main() {
             dlmmFailStreakLimit: DLMM_FAIL_STREAK_LIMIT,
             dlmmRecenters,
             maxTrades: f.maxTrades,
+            network: w.network,
           });
           const { sigmaDaily, source: volSource } = dlmmVol();
           const pinned = pinnedHalfWidth();
@@ -834,9 +1039,17 @@ async function main() {
             { executed: res.executed, attempted },
           ));
           if (!res.executed && attempted) dlmmFailedThisTick = true;
+          if (attempted) ownTxThisCycle = true;
           // A pending re-add that couldn't finish: alert (health check) without counting a failed add.
           if (res.alert) dlmmFailedThisTick = true;
           if (attempted) saveDlmmCounters({ failStreak: dlmmFailStreak, recenters: dlmmRecenters });
+          // After our own confirmed add, point the valuation's reuse cache at the new position, so a
+          // stale or failed read next cycle can't reuse the pending period's 0 (dlmm-value-guard.ts).
+          if (res.executed && (res.action === "recenter" || res.action === "open")) {
+            const [xd, yd] = PENDING_DECIMALS[dlmmPair] ?? [NaN, NaN];
+            const c = cacheAfterDeposit(loadDeposit(), xd, yd, snap.midXinY, lastUsdPerStx, lastFreeUsdcxValueY);
+            if (c) ({ dlmmValueY: lastDlmmValueY, freeUsdcxValueY: lastFreeUsdcxValueY } = c);
+          }
           appendJournal({ t: new Date().toISOString(), type: dlmmLive ? "dlmm-recenter" : "dlmm-observe", pair: dlmmPair, sigmaDaily, volSource, dlmmFailStreak, ...res });
           console.log(`  [dlmm ${dlmmPair}] active ${res.activeBin} | pos ${res.posLo !== null ? `[${res.posLo}..${res.posHi}]` : "none"} | ±${res.halfWidth}${pinned !== null ? " (pinned)" : ""}${sigmaDaily ? ` (vol ${(sigmaDaily * 100).toFixed(2)}%/day, ${volSource})` : " (fallback)"} → ${res.action}${res.executed ? " ✓executed" : dlmmLive ? "" : " (observe)"}`);
         } catch (e) {
@@ -858,6 +1071,28 @@ async function main() {
       // is on the record; never executes until a route is ready (none today).
       const haven = decideHaven(lastRegime, xp.map((o) => ({ pool: o.pool, liqUsd: o.liqUsd })), defaultHavenParams());
       appendJournal({ t: new Date().toISOString(), type: "haven", ...haven });
+      // Capital-preservation mode (trend.ts, docs/CAPITAL_PRESERVATION_DESIGN.md): OBSERVE ONLY.
+      // Once a day, at a randomised minute, it logs what the trend rule would do, the exit capacity
+      // a risk-off switch would have had, and the peg checks. There is no live path: TREND_MODE=live
+      // is refused here, and TREND_MODE=off skips it. Its own try/catch, like the reads above: an
+      // observe-only addition never turns a trading cycle into a failure, and its alerts are logged,
+      // not sent to the health check.
+      const trendMode = process.env.TREND_MODE ?? "observe";
+      if (trendMode !== "off") {
+        try {
+          if (trendMode !== "observe") console.warn(`  [trend] TREND_MODE=${trendMode} is not built; running observe only`);
+          const capitalUsd = lastDlmmValueY > 0 && lastUsdPerStx > 0 ? lastDlmmValueY * lastUsdPerStx : null;
+          const tr = await trendObserveStep({ capitalUsd, owner: w.address });
+          if (tr.ran && tr.record) {
+            appendJournal({ t: new Date().toISOString(), ...tr.record });
+            const r = tr.record as any;
+            console.log(`  [trend] ${r.from ?? "?"} → ${r.action}: ${r.reason}${r.exitCapacity?.usd !== undefined ? ` | exit capacity ~$${r.exitCapacity.usd} at ${r.exitCapacity.minOutBps}bps min-out` : ""} (observe)`);
+          }
+          if (tr.alert) console.warn(`  ⚠ [trend] ${tr.alert}`);
+        } catch (e) {
+          appendJournal({ t: new Date().toISOString(), type: "trend-observe", error: (e as Error).message });
+        }
+      }
       // Pilot telemetry → public dashboard (gist mirror). Its own result now feeds the
       // dead-man's switch below (issue #1, external review) — previously a publish failure
       // was only a console.warn, never reaching alerting even as failStreak climbed. Gated
@@ -875,7 +1110,8 @@ async function main() {
       // root cause and would have surfaced here too, had this existed then. A good XYK cycle
       // still pings "ok" even when DLMM, flash, or publish fails — a signal to look, not a
       // claim the whole tick failed.
-      await pingHealthcheck(dlmmFailedThisTick || flashFailedThisTick || publishFailed ? "fail" : "ok");
+      ownTxLastCycle = ownTxThisCycle;
+      await pingHealthcheck(dlmmFailedThisTick || flashFailedThisTick || publishFailed || reservationAlertThisTick || riskStateProblems.length ? "fail" : "ok");
     }
   };
 
@@ -891,7 +1127,56 @@ async function main() {
       console.error(`  ⚠ ${consecutive} consecutive failures — circuit breaker active, no new trades until one succeeds. Check RPC/network.`);
   });
   supervisorRef = supervisor; // step()'s circuit-breaker check reads this each cycle
-  const runStep = () => supervisor.run(step);
+
+  // Cycle watchdog (C2 / DSA-08). A cycle still running after CYCLE_TIMEOUT_MS is reported as
+  // failed (journal "cycle-timeout" + healthcheck fail), but NOT aborted: it may be mid broadcast
+  // sequence (a DLMM withdraw → swaps → re-add), and abandoning that loses the state the
+  // sequence persists as it goes. Instead no new cycle starts while it runs: every interval that
+  // finds it still in flight is skipped and pings fail again, so a hung agent stays loud.
+  //
+  // Default 45 min, from the code's own confirmation budgets: one cycle can legitimately do an
+  // XYK swap (waitForTx: 24 x 5 s = 2 min) or a flash rebalance (2 waits x 40 x 6 s = 8 min), and
+  // then a DLMM recenter (withdraw + up to READD_MAX_CHUNKS = 6 swaps + re-add = 8 waits x
+  // 40 x 6 s = 32 min) — 40 min of poll sleeps before any read time. A lower bound would flag
+  // healthy slow recenters. The --interval sleep starts after a cycle ends, so cycles longer than
+  // the interval never overlapped; the skip below keeps it that way after the watchdog fires.
+  // Validated (assessment R3-2): Number("45m") is NaN and setTimeout(NaN) fires after ~1 ms, so a
+  // typo made every cycle a "timeout"; values above 2^31-1 ms overflow the same way.
+  const rawCycleTimeout = process.env.CYCLE_TIMEOUT_MS;
+  const CYCLE_TIMEOUT_MS = rawCycleTimeout === undefined || rawCycleTimeout === "" ? 45 * 60_000 : Number(rawCycleTimeout);
+  if (!Number.isInteger(CYCLE_TIMEOUT_MS) || CYCLE_TIMEOUT_MS < 60_000 || CYCLE_TIMEOUT_MS > 2_147_483_647) {
+    throw new Error(`CYCLE_TIMEOUT_MS must be whole milliseconds from 60000 to 2147483647, got "${rawCycleTimeout}"`);
+  }
+  let inFlight: Promise<boolean> | null = null;
+  const runStep = async (): Promise<void> => {
+    if (inFlight) {
+      console.error("  ⛔ previous cycle still running (past the watchdog) — skipping this cycle");
+      appendJournal({ t: new Date().toISOString(), type: "cycle-skipped", reason: "previous cycle still running" });
+      await pingHealthcheck("fail");
+      return;
+    }
+    const started = Date.now();
+    const run = supervisor.run(step);
+    inFlight = run;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = await Promise.race([
+      run.then(() => false),
+      new Promise<boolean>((r) => (timer = setTimeout(() => r(true), CYCLE_TIMEOUT_MS))),
+    ]);
+    clearTimeout(timer);
+    if (!timedOut) {
+      inFlight = null;
+      return;
+    }
+    console.error(`  ⛔ CYCLE WATCHDOG — cycle still running after ${CYCLE_TIMEOUT_MS / 1000}s; reported as failed, left to finish, no new cycle until it does`);
+    appendJournal({ t: new Date().toISOString(), type: "cycle-timeout", timeoutMs: CYCLE_TIMEOUT_MS });
+    await pingHealthcheck("fail");
+    void run.then(() => {
+      inFlight = null;
+      console.error(`  cycle that passed the watchdog finished after ${Math.round((Date.now() - started) / 1000)}s`);
+      appendJournal({ t: new Date().toISOString(), type: "cycle-late-finish", ms: Date.now() - started });
+    });
+  };
 
   if (f.interval) {
     // Guarded from the first cycle: a blip at startup must not stop the pilot beginning.
@@ -908,7 +1193,12 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error("agent failed:", err.message);
-  process.exit(1);
-});
+// Start only when this file is the process entrypoint (`node --import tsx src/m1/agent-cli.ts`,
+// as in deploy/deepstack-agent.service), not when a test imports it. realpath because Node
+// resolves the entry module's URL through symlinks but leaves process.argv[1] as typed.
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  main().catch((err) => {
+    console.error("agent failed:", err.message);
+    process.exit(1);
+  });
+}

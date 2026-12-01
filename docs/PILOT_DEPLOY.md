@@ -34,14 +34,19 @@ still worth a plan rather than assuming it'll never need to move.
 - **Triggered:** rotate immediately on any suspected VPS compromise, any operator
   access change you can't fully account for, or any sign the key material left this box.
 - **Procedure** (`npm run m1:rotate-key`, run on the VPS in `/opt/deepstack`; the new key is
-  generated there and never displayed or copied anywhere else):
+  generated there and never displayed. Since 2026-11 it is also encrypted at creation to two
+  custodians, and `move` refuses until one of them has recovered it offline: see
+  [KEY_CUSTODY.md](KEY_CUSTODY.md), which must be in place before step 3):
   1. `touch KILL` and `systemctl stop deepstack-agent`. Stopped, not only paused: a paused
      agent still records a sample every cycle, and one taken mid-move would chart the
      transfers as a loss.
   2. Withdraw the concentrated position, saving it as a pending re-add:
      `DLMM_PAIR=sbtc-usdcx npm run m1:dlmm-recenter -- withdraw --readd-later --yes-mainnet`.
-  3. `npm run m1:rotate-key -- new` writes the new key to `.env.rotation` (owner-only) and
-     prints only its address. `-- plan` shows what will move and anything that blocks it.
+  3. `npm run m1:rotate-key -- new` writes the new key to `.env.rotation` (owner-only) and an
+     encrypted copy to `.env.rotation.backup.asc` (to `KEY_BACKUP_RECIPIENT_FILES`, at least two
+     custodians), and prints only its address. Copy the backup off the server, have a custodian
+     recover it offline (`m1:key-backup-verify`), and record that with `-- attest`
+     ([KEY_CUSTODY.md](KEY_CUSTODY.md)). `-- plan` shows what will move and anything that blocks it.
   4. `-- move --yes-mainnet` (type the new address's last 6 characters): the XYK LP token,
      sBTC and USDCx are each sent with a deny-mode, exact-amount post-condition and confirmed
      before the next; STX goes last. The XYK position moves as a token, so it is never unwound.
@@ -84,22 +89,35 @@ It creates the `deepstack` service user, installs Node 22 LTS + git, switches ss
 key-only, enables the ssh-only firewall, and turns on unattended security updates.
 Read `deploy/provision.sh` before piping to bash — it's 50 lines on purpose.
 
-## 3. Install
+## 3. Install, update and roll back
+
+Deploy a **specific, reviewed commit**: one that is on `main` and whose CI passed. Fetch the
+script from that same commit, read it, then run it as root:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/mattglory/deepstack/main/deploy/install.sh | bash
+SHA=<full 40-character commit sha from main>
+curl -fsSLo install.sh https://raw.githubusercontent.com/mattglory/deepstack/$SHA/deploy/install.sh
+less install.sh
+bash install.sh $SHA             # build + activate; does NOT restart
+bash install.sh $SHA --restart   # same, then restart the agent and show its log
+bash install.sh --status         # current / previous release, kill switch, service
+bash install.sh --rollback --restart
 ```
 
-`deploy/install.sh` clones/updates the repo into `/opt/deepstack`, installs deps, runs the
-full test suite + typecheck (a red suite aborts the install), and installs — but does NOT
-enable — the systemd unit. Re-running it later is the update path: it never touches
-`.env`, `journal/`, or the telemetry file.
+**What it does (hardened 2026-11, assessment DSA-03 / DSA-23):**
+- **Refuses** a commit that is not on `origin/main`, or whose `test` and `contract-test` checks did not pass.
+- **Builds** the release in `/opt/deepstack-releases/<sha>`:
+  - as the unprivileged `deepstack-build` user, who cannot read `.env`;
+  - with `npm ci --ignore-scripts`, so the lockfile is enforced and no install script runs as root;
+  - runs **no tests on the host** (CI is the gate). It only smoke-checks that the TypeScript runtime loads.
+- **Activates** the release into `/opt/deepstack`. Code is root-owned and only readable by the agent's user. `journal/` and `dashboard/` stay writable by the agent, and `journal/` is created up front. It never touches `.env*`, `journal/`, `KILL` or `dashboard/metrics.json`.
+- **Keeps** the previous release for `--rollback`, and the last 5 builds.
+- **Logs** every deploy and rollback to `/var/log/deepstack-deploys.log`, which doubles as the deploy log in `docs/CHANGE_MANAGEMENT.md`.
+- **Restarts** only with `--restart`. Without it, the running agent keeps its old code until you restart, and the script says so.
 
-**`journal/` won't exist yet.** It's gitignored — local runtime evidence, not something a
-clone ships with. The agent creates it itself on its first tick (`mkdirSync` in
-`journal.ts`), so any command below that reads `journal/...` (verification, `grep`, `tail`)
-only works after the agent has actually run at least once. This is expected, not a broken
-step — see §6 for the order these actually happen in.
+**Emergency only:** `DEEPSTACK_SKIP_CI_CHECK="<reason>" bash install.sh $SHA`. The reason is logged.
+
+**First install on a box set up before 2026-11:** the first run changes `/opt/deepstack` ownership. The directory becomes root-owned (group `deepstack`, 0750), and the code root-owned. `.env` is left as it is (owned by `deepstack`, 0600).
 
 ## 4. Secrets
 
@@ -249,5 +267,12 @@ must move together, and mid-pilot is not the time.
 **~~No way to fail over to a backup RPC.~~ Resolved** — every agent read (Clarity
 read-onlys, balances, tx confirmation) now routes through `src/m1/rpc.ts`, which tries
 `STACKS_API` then each `STACKS_API_FALLBACKS` entry and sticks with whatever works.
+Since C2 this includes the per-cycle pool read and every live broadcast (XYK, DLMM, flash):
+the same signed transaction is resent to the next endpoint on a timeout or transport
+error, never re-signed. Each attempt is bounded by `RPC_TIMEOUT_MS` (default 15 s) and the
+hung request is aborted. A cycle still running after `CYCLE_TIMEOUT_MS` (default 45 min)
+pings the healthcheck "fail" and is journalled (`cycle-timeout`); it is left to finish,
+and no new cycle starts until it does (each skipped interval journals `cycle-skipped` and
+pings "fail" again).
 Remaining setup is operational: pick a second provider and put it in `.env` (see §4).
 With no fallback configured, behaviour is unchanged — one provider, one point of failure.
