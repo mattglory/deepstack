@@ -1,9 +1,8 @@
 // PoC spike entry point — historical, superseded by src/m1/ for anything live.
-// Kept for reference only; nothing under src/m1/ imports from this file. Picks whatever
-// pool ranks highest by liquidity among "BTC-flavoured" Bitflow pools with no filter on
-// pool type, then prices it with pool.ts's constant-product math, which is only correct
-// for an XYK pool (see the caveat in pool.ts). Do not reuse this selection logic without
-// adding that filter first.
+// Kept for reference only; nothing under src/m1/ imports from this file. Picks the deepest
+// "BTC-flavoured" Bitflow XYK pool and prices it with pool.ts's constant-product math.
+// Other pool types (stableswaps) are skipped, since that math is only correct for XYK
+// (see isXykPool in pool.ts).
 //
 // Demonstrates, end to end, the read-and-decide loop the live agent is built on:
 //   1. Pull LIVE Bitflow pools (real liquidity/price data, no API key).
@@ -22,7 +21,7 @@ import {
   type Ticker,
 } from "./bitflow.js";
 import { getReadOnlyFunctions } from "./stacks.js";
-import { getPoolState } from "./pool.js";
+import { getPoolState, isXykPool } from "./pool.js";
 import { yieldScenarios } from "./feeYield.js";
 import { computeQuote } from "./mm.js";
 import { BTC_HINTS } from "./config.js";
@@ -51,8 +50,10 @@ async function main() {
     console.log(`  ${usd(t.liquidity_in_usd).padStart(14)}  ${t.pool_id}`);
   }
 
-  // 3. On-chain reserves of the deepest target pool (mid from constant-product)
-  const target: Ticker | undefined = btcPools[0] ?? topPoolsByLiquidity(tickers)[0];
+  // 3. On-chain reserves of the deepest target XYK pool (mid from constant-product; a
+  // stableswap would be mispriced by that math, so it is skipped, never priced)
+  const xyk = (ts: Ticker[]) => ts.filter((t) => isXykPool(t.pool_id));
+  const target: Ticker | undefined = xyk(btcPools)[0] ?? xyk(topPoolsByLiquidity(tickers))[0];
   let mid = 1.0;
   if (target) {
     console.log(`\nReading on-chain state: ${target.pool_id}`);
