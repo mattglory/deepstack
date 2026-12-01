@@ -52,8 +52,8 @@ on, anything outside these limits:
 | Fresh minimum-output guards | Fills worse than a tolerance read from the chain at send time |
 | Size caps and pool-share caps | Oversized trades and positions too large for a pool's depth |
 | Drawdown halt | Continued trading after a loss beyond the session limit (owner flows excluded) |
-| Kill switch | Everything, instantly: one file on the host pauses the agent |
-| Failure streak stop | Repeated failed broadcasts: the venue is switched off until a human resets it |
+| Kill switch | All trading: one file on the host pauses the agent. It is checked at the start of every 30-minute cycle and again right before every broadcast, so it stops the next transaction, not one already sent |
+| Failure streak stop | Repeated failed broadcasts on the DLMM and flash paths: that venue is switched off until a human resets it. For the whole agent, 5 failed cycles in a row freeze new trading until a cycle succeeds |
 
 Details, with code references and on-chain evidence: [docs/SAFETY_CONTROLS.md](docs/SAFETY_CONTROLS.md).
 
