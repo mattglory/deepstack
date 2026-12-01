@@ -36,8 +36,8 @@ Every variable the code reads from the environment (`.env` on the agent host, or
 | `DLMM_REBALANCE_CHUNK_VALUE_Y` |  | `600` | m1/dlmm-recenter-exec.ts |  |
 | `DLMM_REBALANCE_MAX_DIVERGENCE_BPS` |  | `300` | m1/dlmm-recenter-exec.ts |  |
 | `DLMM_REBALANCE_SLIPPAGE_BPS` |  | `100` | m1/dlmm-recenter-exec.ts |  |
-| `DLMM_WITHDRAW_MIN_OUT_TOLERANCE_BPS` |  | (C3, in progress) | m1/dlmm-recenter-exec.ts | Tolerance for per-bin withdraw minimums derived from the read position (roadmap C3) |
 | `DLMM_TARGET_USD` |  | `40` | m1/agent-cli.ts, m1/dlmm-recenter-cli.ts | Size of a new DLMM position (USD) |
+| `DLMM_WITHDRAW_MIN_OUT_TOLERANCE_BPS` |  | `500` | m1/dlmm-recenter-exec.ts | Tolerance for per-bin withdraw minimums derived from the read position (roadmap C3) |
 | `DRAWDOWN_BASELINE_PATH` |  | `"journal/drawdown-baseline.json"` | m1/risk-state.ts | Persistent drawdown baseline file (C1) |
 | `DRAWDOWN_DEFENSIVE` |  | `0.08` | m1/allocation.ts |  |
 | `EXEC_MAX_DEFER` |  | `6` | m1/agent.ts |  |
@@ -73,10 +73,12 @@ Every variable the code reads from the environment (`.env` on the agent host, or
 | `MS_VAULT` |  | `""` | m1/vault-v2-multisig-cli.ts |  |
 | `OPENROUTER_API_KEY` | **yes** | unset | m1/ai/tune.ts | Enables AI parameter tuning (tightening only since C6) |
 | `OPENROUTER_MODEL` |  | `"~anthropic/claude-sonnet-latest"` | m1/ai/tune.ts | OpenRouter model alias |
+| `OWNER_HOLDS_PATH` |  | `"journal/owner-holds.json"` | m1/owner-claims.ts | Owner holds (m1:flow -- hold): tokens no venue may trade. Unreadable = fail closed |
 | `OWNER_WITHDRAW_ADDRESSES` |  | `""` | m1/owner-withdraw-cli.ts | Allow-list for m1:withdraw destinations (owner cold addresses) |
 | `PAIR` |  | `"sbtc-stx"` | m1/contracts.ts |  |
 | `POOL_FEE_BPS` |  | `50` | m1/lvr-cli.ts |  |
 | `POOL_WATCH_PATH` |  | `"journal/pool-watch.jsonl"` | m1/pool-watch-cli.ts | Read-only candidate-pool watch log |
+| `RESERVATION_MODE` |  | `"enforce-xyk"` | m1/agent-cli.ts | `enforce-xyk` (stage 2: the XYK sizes from its share) \| `shadow` (log only; one-line rollback) |
 | `RPC_TIMEOUT_MS` |  | `15_000` | m1/rpc.ts | Per-attempt RPC timeout |
 | `SENDER_ADDRESS` |  | `"SP000000000000000000002Q6VF78"` | config.ts |  |
 | `STACKS_ACCOUNT_INDEX` |  | `0` | m1/wallet.ts | Account derived from a seed phrase (ignored for a hex key) |
@@ -88,6 +90,16 @@ Every variable the code reads from the environment (`.env` on the agent host, or
 | `STX_FEE_RESERVE` |  | `50` | m1/agent-cli.ts, m1/owner-withdraw-cli.ts | STX kept back for fees |
 | `TARGET_LP_FRACTION` |  | `0` | m1/agent.ts, m1/allocation.ts | XYK LP leg (0 = off) |
 | `TARGET_SPREAD_BPS` |  | `20` | config.ts |  |
+| `TIP_RETRY_DELAY_MS` |  | `3000` | m1/rpc.ts | Wait before re-reading a snapshot at a fresh tip when a node misses the pinned block (#115) |
+| `TREND_BUFFER` |  | `0.02` | m1/trend-io.ts (via a helper) | Trend rule: band around the SMA before a switch (0.02 = 2%) |
+| `TREND_CLOSES_PATH` |  | `"journal/trend-closes.json"` | m1/trend-io.ts | Trend mode: verified daily BTC closes |
+| `TREND_DECISION_UTC_HOUR` |  | `0` | m1/trend-io.ts (via a helper) | Trend rule: UTC hour of the daily decision (minute randomised) |
+| `TREND_MAX_SWITCHES_30D` |  | `6` | m1/trend-io.ts (via a helper) | Trend rule: more switches than this in 30 days halts the mode |
+| `TREND_MODE` |  | `"observe"` | m1/agent-cli.ts | `observe` \| `off`. `live` is refused (no live path yet) |
+| `TREND_RISK_SHARE` |  | `0.3` | m1/trend-io.ts (via a helper) | Trend rule: sBTC share while risk-on |
+| `TREND_SMA_DAYS` |  | `60` | m1/trend-io.ts (via a helper) | Trend rule: SMA length in days |
+| `TREND_STATE_PATH` |  | `"journal/trend-state.json"` | m1/trend-io.ts | Trend mode: state between days |
+| `TREND_STEP_BUDGET_MS` |  | `60000` | m1/trend-io.ts (via a helper) | Trend observe step: time budget; over budget writes nothing |
 | `VOL_DEFENSIVE` |  | `0.06` | m1/allocation.ts |  |
 | `VOL_ELEVATED` |  | `0.04` | m1/allocation.ts |  |
 | `WALLET_MIGRATIONS_PATH` |  | `"journal/wallet-migrations.json"` | m1/metrics.ts |  |

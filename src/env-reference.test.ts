@@ -17,12 +17,14 @@ function sources(dir: string): string[] {
   });
 }
 
-test("every process.env variable read in src/ is listed in docs/ENV_REFERENCE.md", () => {
+test("every environment variable read in src/ is listed in docs/ENV_REFERENCE.md", () => {
   const doc = readFileSync(join(ROOT, "docs/ENV_REFERENCE.md"), "utf8");
   const missing = new Map<string, string>();
   for (const file of sources(join(ROOT, "src"))) {
-    for (const m of readFileSync(file, "utf8").matchAll(/process\.env(?:\.|\[["'])([A-Z][A-Z0-9_]*)/g)) {
-      if (!doc.includes(`| \`${m[1]}\` |`)) missing.set(m[1], file.slice(ROOT.length));
+    // process.env.X / process.env["X"], and reads through a helper such as envNum("X", …) (review R68-2)
+    for (const m of readFileSync(file, "utf8").matchAll(/process\.env(?:\.|\[["'])([A-Z][A-Z0-9_]*)|\benv[A-Za-z]*\(\s*["']([A-Z][A-Z0-9_]*)["']/g)) {
+      const name = m[1] ?? m[2];
+      if (!doc.includes(`| \`${name}\` |`)) missing.set(name, file.slice(ROOT.length));
     }
   }
   assert.deepEqual([...missing].map(([v, f]) => `${v} (${f})`), [], "add these to docs/ENV_REFERENCE.md");
