@@ -206,3 +206,20 @@ test("parseBalances reads the real balances fixture", () => {
   assert.equal(b.STX, 49_966_468n);
   assert.equal(b["SP120SBRBQJ00MCWS7TM5R8WJNTTKD5K0HFRC2CNE.usdcx::usdcx-token"], 64_026_003n);
 });
+
+// --- owner token withdrawals (#120 USDCx, #121 sBTC) from the post-rotation wallet (R53-1, R53-3) ---
+
+test("owner token withdrawal: to OWNER_ALLOWLIST is INFO; to the SP11ZVE lookalike is CRITICAL transfer-unlisted", async () => {
+  const { AGENT_WALLET } = await import("./allowlist.js");
+  const OWNER = "SP111MNWTSXGTD0ESMV59WX4KHQA93RTV9F82EK0K";
+  const LOOKALIKE = "SP11ZVE416VBBTM9TE4J9633QXSN6J5KRJ9S2EK0K";
+  const USDCX = "SP120SBRBQJ00MCWS7TM5R8WJNTTKD5K0HFRC2CNE.usdcx::usdcx-token";
+  const r = rules({ OWNER_ALLOWLIST: OWNER });
+  const send = (contractId: string, asset: string, amount: bigint, to: string) =>
+    classifyTx(tx({ sender: AGENT_WALLET, contractId, functionName: "transfer", transfers: [{ kind: "ft", asset, amount, sender: AGENT_WALLET, recipient: to }] }), AGENT_WALLET, r)
+      .map((f) => `${f.severity}:${f.rule}`).sort();
+  for (const [c, a, n] of [["SP120SBRBQJ00MCWS7TM5R8WJNTTKD5K0HFRC2CNE.usdcx", USDCX, 900_000_000n], ["SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-token", SBTC, 1_975_890n]] as const) {
+    assert.deepEqual(send(c, a, n, OWNER), ["INFO:allowlisted-call"], c);
+    assert.deepEqual(send(c, a, n, LOOKALIKE), ["CRITICAL:transfer-unlisted", "INFO:allowlisted-call"], c);
+  }
+});
