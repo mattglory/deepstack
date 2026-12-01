@@ -112,10 +112,54 @@ export async function latestBlock(): Promise<{ hash: string; height: number }> {
   });
 }
 
-/** Run `fn` with every node read pinned to one block, the latest the indexer has. */
+/**
+ * True for the error a node gives when it doesn't have the pinned block yet. Hiro balances requests
+ * across nodes, so the indexer's latest block can be missing on the node that answers one read.
+ * Seen live 3 times in ~290 cycles after #111: "Chain tip not found" on a read-only call, and a bare
+ * HTTP 404 on an account read (the account endpoint answers 200 for any address, so a 404 there is a
+ * missing tip too). Any 404 inside a pinned snapshot counts: if it is something else, the one retry
+ * fails the same way and the cycle fails as it did before.
+ */
+export function isTipMiss(e: unknown): boolean {
+  const m = e instanceof Error ? e.message : String(e);
+  return /chain tip not found/i.test(m) || /\b404\b/.test(m);
+}
+
+/**
+ * Run `attempt` and, if it fails with a tip miss, run it once more after `delayMs` (pure apart from
+ * the wait; unit-tested). Any other error, or a second failure, is thrown as before.
+ */
+export async function retryOnTipMiss<T>(
+  attempt: (n: number) => Promise<T>,
+  opts: { retries?: number; delayMs?: number; onRetry?: (e: unknown) => void } = {},
+): Promise<T> {
+  const retries = opts.retries ?? 1;
+  for (let n = 0; ; n++) {
+    try {
+      return await attempt(n);
+    } catch (e) {
+      if (n >= retries || !isTipMiss(e)) throw e;
+      opts.onRetry?.(e);
+      if ((opts.delayMs ?? 0) > 0) await new Promise((r) => setTimeout(r, opts.delayMs));
+    }
+  }
+}
+
+const TIP_RETRY_DELAY_MS = Number(process.env.TIP_RETRY_DELAY_MS ?? 3_000);
+
+/**
+ * Run `fn` with every node read pinned to one block, the latest the indexer has. If a node doesn't
+ * have that block yet, the whole snapshot is read again once, pinned to a fresh tip (review on #111):
+ * still one block for every read, never a mix. `fn` must not have side effects before its reads.
+ */
 export async function atChainTip<T>(fn: (tip: { hash: string; height: number }) => Promise<T>): Promise<T> {
-  const tip = await latestBlock();
-  return chainTip.run(tip.hash, () => fn(tip));
+  return retryOnTipMiss(
+    async () => {
+      const tip = await latestBlock();
+      return chainTip.run(tip.hash, () => fn(tip));
+    },
+    { delayMs: TIP_RETRY_DELAY_MS, onRetry: (e) => console.log(`  [tip] node missing the pinned block (${(e instanceof Error ? e.message : String(e)).slice(0, 120)}); re-reading the snapshot at a fresh tip`) },
+  );
 }
 
 export function endpoints(): string[] {
