@@ -35,12 +35,15 @@ const assetKey = (argv.find((a) => a.startsWith("--asset="))?.slice("--asset=".l
 const yes = argv.includes("--yes-mainnet");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function waitConfirmed(network: "mainnet" | "testnet", txid: string): Promise<{ status: string; t: string } | null> {
-  for (let i = 0; i < 100; i++) { // ~10 minutes
+// Polls every 6 s until the transfer confirms or fails. maxPolls = Infinity keeps checking until
+// it does (the USDCx path: there is no later command to record a USDCx withdrawal, R120-1), with
+// a reminder each minute; the operator can still Ctrl-C.
+async function waitConfirmed(network: "mainnet" | "testnet", txid: string, maxPolls: number): Promise<{ status: string; t: string } | null> {
+  for (let i = 1; i <= maxPolls; i++) {
     await sleep(6000);
     const j = await fetch(`${apiBase(network)}/extended/v1/tx/${txid}`).then((r) => (r.ok ? r.json() : null)).catch(() => null) as { tx_status?: string; burn_block_time_iso?: string } | null;
-    if (!j?.tx_status || j.tx_status === "pending") continue;
-    return { status: j.tx_status, t: j.burn_block_time_iso ?? new Date().toISOString() };
+    if (j?.tx_status && j.tx_status !== "pending") return { status: j.tx_status, t: j.burn_block_time_iso ?? new Date().toISOString() };
+    if (i % 10 === 0) console.log(`  still pending after ${i / 10} min; still checking. Leave this running and do NOT run the command again.`);
   }
   return null;
 }
@@ -108,14 +111,19 @@ async function main(): Promise<void> {
   if (!("txid" in res)) throw new Error(`broadcast failed: ${JSON.stringify(res)}`);
   const txid = res.txid.startsWith("0x") ? res.txid : `0x${res.txid}`;
   console.log(`sent: ${txid} — confirming…`);
-  const c = await waitConfirmed(w.network, txid);
-  if (!c) {
-    console.log(`still pending after 10 minutes. Keep KILL on, and record it once it confirms (txid ${txid}).`);
+  if (assetKey !== "stx") console.log("  This keeps checking until the transfer confirms or fails. Do NOT run the command again meanwhile (the holds are only reduced after confirmation).");
+  const c = await waitConfirmed(w.network, txid, assetKey === "stx" ? 100 : Infinity);
+  if (!c) { // STX only: ~10 minutes
+    console.log(`still pending after 10 minutes; record it later with: npm run m1:flow -- add ${txid}`);
     process.exitCode = 1;
     return;
   }
   console.log(`status: ${c.status}`);
-  if (c.status !== "success") { process.exitCode = 1; return; }
+  if (c.status !== "success") {
+    console.log("  not successful: nothing moved except the fee; nothing recorded, holds unchanged. Keep KILL on and check before retrying.");
+    process.exitCode = 1;
+    return;
+  }
   if (assetKey === "stx") {
     const r = addCapitalFlow({ t: c.t, txid, stx: -human, note: "owner withdrawal" });
     console.log(`recorded as a capital flow (${r})`);
