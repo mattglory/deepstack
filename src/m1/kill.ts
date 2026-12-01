@@ -48,3 +48,28 @@ export function isKilled(): boolean {
 export function killFilePresent(): boolean {
   return stat(killPath()) === "present";
 }
+
+// First cycle this process saw the halt with no file time to go by (KILL_SWITCH=1, or a KILL path
+// that can't be stat'ed): measured from then. Reset when the halt clears.
+let seenSinceMs: number | null = null;
+
+/**
+ * Since when the agent has been halted (epoch ms), or null when it isn't (roadmap D1: a KILL left
+ * on for hours alerts). A KILL file's own modification time, so the duration survives a restart;
+ * otherwise the first time this process saw the halt.
+ */
+export function killedSinceMs(nowMs = Date.now()): number | null {
+  if (!isKilled()) {
+    seenSinceMs = null;
+    return null;
+  }
+  for (const p of [killPath(), resolve("KILL")]) {
+    try {
+      return statSync(p).mtimeMs;
+    } catch {
+      // absent, or unreadable: try the next, then fall back to first seen
+    }
+  }
+  seenSinceMs ??= nowMs;
+  return seenSinceMs;
+}
