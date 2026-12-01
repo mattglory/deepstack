@@ -16,7 +16,7 @@ Who holds each role by name is in the private access register.
 | **Stop trading** | The operator (`deploy/watch.sh kill`, or KILL on the server) | The security lead's independent halt key is **proposed** (#50) and not installed. Until it is, only the operator can halt |
 | **Notice a problem** | Whoever receives healthchecks.io alerts | The off-host wallet watcher that alerts both founders is **proposed** (#53) |
 | **Move owner funds out** | The operator, on the server (`m1:withdraw`, to allow-listed owner addresses only) | Needs server access. No second person can do it today |
-| **Recover the agent key if the server is lost** | Either custodian, by decrypting the key backup offline ([`KEY_CUSTODY.md`](KEY_CUSTODY.md)) | Only works if the backup exists and was verified for the current key. Confirmed privately; see §4 |
+| **Recover the agent key if the server is lost** | Either custodian, by decrypting the key backup offline ([`KEY_CUSTODY.md`](KEY_CUSTODY.md)) | Only works if the backup exists and was verified for the current key. Whether it was is tracked in the private custody record (§4) |
 | **Rebuild the server** | The operator | The daily encrypted state backup (journal, holds, flows, metrics) to a private repository is **proposed** (roadmap B3). Without it, a rebuild loses the pending re-add and failure-streak state |
 | **Merge and deploy code** | The operator (repository admin) | Two-person approval is **proposed** (#52). Today the security lead has read access only |
 
