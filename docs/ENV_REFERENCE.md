@@ -22,6 +22,7 @@ Every variable the code reads from the environment (`.env` on the agent host, or
 | `COINGECKO_API_KEY` | **yes** | unset | m1/safety.ts | CoinGecko Demo key: avoids the shared anonymous rate limit (403s). REQUIRED in practice once C5 makes a missing source fail closed |
 | `CYCLE_TIMEOUT_MS` |  | `45 * 60_000` | m1/agent-cli.ts | Cycle watchdog (C2) |
 | `DEFENSIVE_Y_FRACTION` |  | `0.35` | m1/allocation.ts |  |
+| `DISK_MIN_FREE_MB` |  | `500` | m1/agent-cli.ts (via a helper, D1) | Alert (healthcheck fail) when free space for the journal falls below this |
 | `DLMM_DEPOSIT_PATH` |  | `"journal/dlmm-deposit.json"` | m1/dlmm-fees.ts |  |
 | `DLMM_FAILSTREAK_STATE_PATH` |  | `"journal/dlmm-failstreak.json"` | m1/dlmm-failstreak-state.ts |  |
 | `DLMM_FAIL_STREAK_LIMIT` |  | `2` | m1/agent-cli.ts | Failed DLMM attempts before broadcasts stop until a human resets |
@@ -52,6 +53,7 @@ Every variable the code reads from the environment (`.env` on the agent host, or
 | `FLASH_FAIL_STREAK_LIMIT` |  | `2` | m1/agent-cli.ts |  |
 | `FLASH_LIVE` |  | unset | m1/agent-cli.ts | Flash route switch (NOT sufficient: the route is disabled by a code constant) |
 | `FLASH_MAX_SWAP_Y_BASE` |  | `150_000_000` | m2/flash-rebalance-exec.ts |  |
+| `HALT_ALERT_CYCLES` |  | `4` | m1/agent-cli.ts (via a helper, D1) | Alert when a self-clearing halt (divergence, no price, pool paused) lasts this many cycles |
 | `HAVEN_ASSET` |  | `"USDCx"` | m1/haven.ts |  |
 | `HAVEN_DEFENSIVE_FRACTION` |  | `0.4` | m1/haven.ts |  |
 | `HAVEN_ELEVATED_FRACTION` |  | `0.15` | m1/haven.ts |  |
@@ -60,6 +62,7 @@ Every variable the code reads from the environment (`.env` on the agent host, or
 | `HIRO_API_KEY` | **yes** | unset | m1/rpc.ts | Hiro API key: higher rate limit; sent only to *.hiro.so over https |
 | `JOURNAL_DIR` |  | `"journal"` | m1/journal.ts, m2/pnl-cli.ts |  |
 | `KEY_BACKUP_RECIPIENT_FILES` |  | unset | m1/rotate-key-cli.ts | Custodian public-key files for the rotation backup (A1); public keys, not secrets |
+| `KILL_ALERT_HOURS` |  | `24` | m1/agent-cli.ts (via a helper, D1) | Alert when KILL has been on longer than this (from the KILL file's mtime) |
 | `KILL_SWITCH` |  | unset | m1/dlmm-recenter-exec.ts, m1/kill.ts, m1/safety.ts, m2/flash-rebalance-exec.ts | 1 = halt trading (needs a restart; the KILL file does not) |
 | `LP_RANGE_BPS` |  | `150` | config.ts |  |
 | `MAX_CONSECUTIVE_FAILURES` |  | `5` | m1/agent-cli.ts | Circuit breaker on consecutive failed cycles |
