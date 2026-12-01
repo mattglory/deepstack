@@ -7,9 +7,9 @@ import { readFileSync } from "node:fs";
 import { parseTxWithTransfers, parseBalances } from "./sources.js";
 import { classifyTx, evaluatePoll, emptyState, isAllowedRecipient, type Observation, type WatchedTx } from "./watcher.js";
 import { buildRules, loadConfig } from "./run.js";
-import { MAINNET_ALLOWLIST, AGENT_WALLET } from "./allowlist.js";
+import { MAINNET_ALLOWLIST, OLD_AGENT_WALLET } from "./allowlist.js";
 
-const A = AGENT_WALLET;
+const A = OLD_AGENT_WALLET;
 const fx = (name: string) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8"));
 const FIXTURE_TXS: WatchedTx[] = fx("mainnet-transactions.json").results.map(parseTxWithTransfers);
 const byPrefix = (p: string) => FIXTURE_TXS.find((t) => t.txid.startsWith(p))!;

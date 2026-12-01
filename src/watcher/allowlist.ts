@@ -23,9 +23,14 @@ export interface AllowEntry {
 
 const BF = "SM1793C4R5PZ4NS4VQ4WMP7SKKYVH8JZEWSZ9HCCR"; // Bitflow XYK deployer
 const DLMM = "SM1FKXGNZJWSTWDWXQZJNF7B5TV5ZB235JTCXYXKD"; // Bitflow DLMM deployer
-const AGENT = "SP23PF43T06AH0BA2XD7XYKH16GECH242S238WK60"; // live agent hot wallet
-
-export const AGENT_WALLET = AGENT;
+// The agent's hot wallet since the 5 Nov 2026 key rotation (review R53-1).
+export const AGENT_WALLET = "SP33TPST13VDWXV25YS08PDYJ383597BJJYHP4YV4";
+// The pre-rotation wallet. Still watched by default: it is the deployer of the rebalance
+// receiver (its v1 admin and receiver-owner roles remain, ds-rmp.3.11), and lookalike
+// "address poisoning" dust is aimed at its history.
+export const OLD_AGENT_WALLET = "SP23PF43T06AH0BA2XD7XYKH16GECH242S238WK60";
+/** Watched when WATCH_ADDRESSES is not set (mainnet). */
+export const DEFAULT_MAINNET_WATCH: readonly string[] = [AGENT_WALLET, OLD_AGENT_WALLET];
 
 export const MAINNET_ALLOWLIST: readonly AllowEntry[] = [
   // --- direct call targets ---
@@ -33,7 +38,7 @@ export const MAINNET_ALLOWLIST: readonly AllowEntry[] = [
   { id: `${DLMM}.dlmm-liquidity-router-v-1-2`, kind: "call", label: "Bitflow DLMM liquidity router", source: "src/m1/dlmm-write.ts:15-16, 154-202" },
   { id: `${DLMM}.dlmm-swap-router-v-1-2`, kind: "call", label: "Bitflow DLMM swap router", source: "src/m1/dlmm-write.ts:208, 225-227" },
   { id: "SP20XD46NGAX05ZQZDKFYCCX49A3852BQABNP0VG5.flashstack-stx-core", kind: "call", label: "FlashStack STX core (flash-loan)", source: "src/m2/flash-rebalance-exec.ts:19, 122-124" },
-  { id: `${AGENT}.deepstack-rebalance-receiver`, kind: "call", label: "DeepStack flash-rebalance receiver (arm)", source: "src/m2/flash-rebalance-exec.ts:20, 97-99" },
+  { id: `${OLD_AGENT_WALLET}.deepstack-rebalance-receiver`, kind: "call", label: "DeepStack flash-rebalance receiver (arm)", source: "src/m2/flash-rebalance-exec.ts:20, 97-99" },
   // SIP-010 `transfer` targets used by key rotation (recipient is still checked against
   // OWNER_ALLOWLIST via the transfer events, so a transfer to a stranger stays CRITICAL).
   { id: "SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-token", kind: "call", label: "sBTC token", source: "src/m1/contracts.ts:44, src/m1/key-rotation.ts:29-33" },

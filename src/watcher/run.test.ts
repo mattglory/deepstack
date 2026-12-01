@@ -10,6 +10,7 @@ import { fixtureFetch } from "./fixtures/mock-fetch.js";
 import { loadConfig, runPoll, sendTestAlert } from "./run.js";
 import { loadState, saveState } from "./state.js";
 import { deliver, jsonPayload, redact, redactUrl } from "./notify.js";
+import { AGENT_WALLET, OLD_AGENT_WALLET } from "./allowlist.js";
 import { emptyState, type Alert } from "./watcher.js";
 
 const P = "https://primary.example";
@@ -21,7 +22,8 @@ const quiet = () => {};
 function setup(env: Record<string, string> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "watcher-"));
   const statePath = join(dir, "watcher-state.json");
-  const c = loadConfig({ WATCH_API: P, WATCH_STATE_PATH: statePath, WATCH_TIMEOUT_MS: "50", ...env });
+  // The fixtures are the pre-rotation wallet's history; the mock serves them for any address.
+  const c = loadConfig({ WATCH_API: P, WATCH_STATE_PATH: statePath, WATCH_TIMEOUT_MS: "50", WATCH_ADDRESSES: OLD_AGENT_WALLET, ...env });
   return { dir, statePath, c };
 }
 
@@ -169,4 +171,10 @@ test("--test-alert: one INFO message through each configured channel plus a hear
   assert.match(h.posts[0].body.text, /^\[INFO\].*\n.*test-alert/);
   assert.equal(h.posts[1].body.alerts[0].rule, "test-alert");
   assert.deepEqual(h.beats, ["ok"]);
+});
+
+test("default (no WATCH_ADDRESSES): watches the post-rotation wallet and the old one (review R53-1)", () => {
+  assert.deepEqual(loadConfig({}).addresses, ["SP33TPST13VDWXV25YS08PDYJ383597BJJYHP4YV4", "SP23PF43T06AH0BA2XD7XYKH16GECH242S238WK60"]);
+  assert.deepEqual(loadConfig({}).addresses, [AGENT_WALLET, OLD_AGENT_WALLET]);
+  assert.deepEqual(loadConfig({ WATCH_ADDRESSES: "SPX" }).addresses, ["SPX"]);
 });

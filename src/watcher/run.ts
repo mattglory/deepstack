@@ -1,7 +1,7 @@
 // One watcher poll end to end: load state → read sources → evaluate → deliver → heartbeat →
 // save. Separate from cli.ts so tests can drive it with a mock fetch and a temp state file.
 
-import { defaultAllowlist, AGENT_WALLET, type Network } from "./allowlist.js";
+import { defaultAllowlist, DEFAULT_MAINNET_WATCH, type Network } from "./allowlist.js";
 import { HiroSource, chainTip, defaultApi, observeAddress } from "./sources.js";
 import { loadState, saveState } from "./state.js";
 import { deliver, heartbeat, redact, type Channels } from "./notify.js";
@@ -48,7 +48,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   if (!addresses.length && network === "testnet") throw new Error("WATCH_ADDRESSES is required on testnet");
   return {
     network,
-    addresses: addresses.length ? addresses : [AGENT_WALLET],
+    addresses: addresses.length ? addresses : [...DEFAULT_MAINNET_WATCH],
     endpoints: [env.WATCH_API || defaultApi(network), ...list(env.WATCH_API_FALLBACKS)],
     timeoutMs: num(env.WATCH_TIMEOUT_MS, 10_000),
     statePath: env.WATCH_STATE_PATH || "watcher-state.json",

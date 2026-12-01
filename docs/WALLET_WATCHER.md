@@ -1,8 +1,17 @@
 # Wallet watcher (A4 / DSA-06)
 
-An independent, **read-only** monitor for the agent's hot wallet
-(`SP23PF43T06AH0BA2XD7XYKH16GECH242S238WK60`). It runs **off the VPS**, so a compromised or
-dead VPS can neither silence it nor take it down with the agent.
+An independent, **read-only** monitor for the agent's hot wallet. It runs **off the VPS**, so
+a compromised or dead VPS can neither silence it nor take it down with the agent.
+
+> **Which wallets: `WATCH_ADDRESSES`.** With it unset, the watcher watches two mainnet wallets:
+> - `SP33TPST13VDWXV25YS08PDYJ383597BJJYHP4YV4`, the agent's wallet since the 5 Nov 2026 key
+>   rotation;
+> - `SP23PF43T06AH0BA2XD7XYKH16GECH242S238WK60`, the pre-rotation wallet. It still deploys the
+>   rebalance receiver and holds the v1 admin role, and lookalike dust is aimed at its history.
+>
+> **After any key rotation, set `WATCH_ADDRESSES` to the new wallet** (plus the old one). If you
+> don't, the watcher keeps watching an idle wallet and stays green. Check the first poll's
+> `baseline` lines: they name every address it watches.
 
 It never signs, never broadcasts, and never loads a key or seed phrase. Its only network
 traffic is HTTP GETs to the public Hiro API, plus POSTs to the alert webhooks you configure.
@@ -71,7 +80,7 @@ change. Each entry cites its source:
 | `SM1FKXG…YXKD.dlmm-liquidity-router-v-1-2` | call | `src/m1/dlmm-write.ts:15-16, 154-202` |
 | `SM1FKXG…YXKD.dlmm-swap-router-v-1-2` | call | `src/m1/dlmm-write.ts:208, 225-227` |
 | `SP20XD46…VG5.flashstack-stx-core` | call | `src/m2/flash-rebalance-exec.ts:19, 122-124` |
-| `SP23PF43…WK60.deepstack-rebalance-receiver` | call | `src/m2/flash-rebalance-exec.ts:20, 97-99` |
+| `SP23PF43…WK60.deepstack-rebalance-receiver` (deployed by the pre-rotation wallet) | call | `src/m2/flash-rebalance-exec.ts:20, 97-99` |
 | `SM3VDXK…JFQ4.sbtc-token` | call (rotation `transfer`) | `src/m1/contracts.ts:44`, `src/m1/key-rotation.ts:29-33` |
 | `SP120SB…CNE.usdcx` | call (rotation `transfer`) | `src/m1/key-rotation.ts:35-39` |
 | `SM1793…HCCR.xyk-pool-sbtc-stx-v-1-1` | call (LP `transfer`) and counterparty | `src/m1/contracts.ts:42-43`, `src/m1/key-rotation.ts:23-27` |
@@ -93,6 +102,17 @@ classifies as CRITICAL until they are allowlisted: STX sent to `SP111MN…EK0K` 
 `agg-d-v-1-sh-0` and the Velar wrapper, and three deploys. Matt needs to confirm which of
 those destination addresses belong to the owner before they go into `OWNER_ALLOWLIST`.
 
+**The owner withdrawal address.** The 14 and 22 Oct owner withdrawals went to
+`SP111MNWTSXGTD0ESMV59WX4KHQA93RTV9F82EK0K`. Before adding it to `OWNER_ALLOWLIST`, confirm
+it **out of band**: read it from the owner's own wallet app, not from this file or from the
+agent wallet's history. Owner withdrawals have been targeted by address poisoning: a
+lookalike, `SP11ZVE416VBBTM9TE4J9633QXSN6J5KRJ9S2EK0K`, has the same `SP11` start and the
+same `2EK0K` end, and was planted in the wallet's history to be copied by mistake. A send to
+it is not on the allowlist, so it fires `stx-transfer-unlisted` (STX) or
+`transfer-unlisted` (sBTC, USDCx and other tokens, since the owner withdrawal command also
+sends tokens since #120 and #121). The same address belongs in the agent's
+`OWNER_WITHDRAW_ADDRESSES`; keep the two lists the same.
+
 ## Configuration
 
 Everything is read from the environment. The flags `--network`, `--addresses`, `--state` and
@@ -100,7 +120,7 @@ Everything is read from the environment. The flags `--network`, `--addresses`, `
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `WATCH_ADDRESSES` | the agent wallet | comma-separated list of addresses (required on testnet) |
+| `WATCH_ADDRESSES` | mainnet: `SP33TPST…YV4` (current) and `SP23PF43…WK60` (pre-rotation) | comma-separated list of addresses (required on testnet). **Update after every key rotation.** |
 | `WATCH_NETWORK` | `mainnet` | `mainnet` or `testnet` |
 | `WATCH_API` | Hiro for the network | primary API base URL |
 | `WATCH_API_FALLBACKS` | – | comma-separated fallback endpoints that serve the same API (tried in order, sticky) |

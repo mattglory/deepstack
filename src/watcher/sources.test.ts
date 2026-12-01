@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fx, fixtureFetch } from "./fixtures/mock-fetch.js";
 import { HiroSource, chainTip, observeAddress, parseTx } from "./sources.js";
-import { AGENT_WALLET } from "./allowlist.js";
+import { OLD_AGENT_WALLET } from "./allowlist.js";
 
 const TIP: number = fx("mainnet-status.json").chain_tip.block_height;
 const P = "https://primary.example";
@@ -35,14 +35,14 @@ test("source: HTTP 5xx counts as a failure; all endpoints down throws", async ()
 test("observeAddress: parses balances, txs, nonces from real response shapes", async () => {
   const { f, calls } = fixtureFetch();
   const src = new HiroSource([P], 1000, f, () => {});
-  const o = await observeAddress(src, AGENT_WALLET, TIP);
+  const o = await observeAddress(src, OLD_AGENT_WALLET, TIP);
   assert.equal(o.balances.STX, 49_966_468n);
   assert.equal(o.confirmed.length, 15);
   assert.deepEqual(o.missingNonces, []);
   assert.ok(calls.some((c) => c.includes(`balances?until_block=${TIP}`)), "balances read at the tip height");
   const add = o.confirmed.find((t) => t.functionName === "add-liquidity")!;
   assert.equal(add.fee, 50_000n);
-  assert.ok(add.transfers.some((t) => t.kind === "stx" && t.sender === AGENT_WALLET));
+  assert.ok(add.transfers.some((t) => t.kind === "stx" && t.sender === OLD_AGENT_WALLET));
   assert.equal(calls.length, 4); // first run: a single tx page
 });
 
