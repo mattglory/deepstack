@@ -172,3 +172,98 @@ test("agentWallets: follows recorded rotations back from the current wallet only
   // Garbage in the telemetry falls back to the configured address.
   assert.equal(agentWallets({ wallet: "<script>" }, A).current, A);
 });
+
+test("trackRecordEnd: ends at the first owner deposit after the anchor; withdrawals don't end it", async () => {
+  const { trackRecordEnd } = await import("./pnl-math.js");
+  const flows = [
+    { t: "2026-10-14T12:24:12Z", stx: -65 },
+    { t: "2026-10-27T10:53:10Z", stx: 9000 },
+    { t: "2026-10-27T08:47:21Z", stx: 3300 },
+    { t: "2026-08-01T00:00:00Z", stx: 500 }, // before the anchor: not part of the track record
+  ];
+  assert.equal(trackRecordEnd({ capitalFlows: flows }, "2026-08-28T20:59:43Z"), "2026-10-27T08:47:21Z");
+  assert.equal(trackRecordEnd({ capitalFlows: flows.filter((f) => f.stx < 0) }, "2026-08-28T20:59:43Z"), null);
+  assert.equal(trackRecordEnd({}, "2026-08-28T20:59:43Z"), null);
+});
+
+test("capitalAllocation: counts both positions and free balances, in STX, summing to 100%", async () => {
+  const { capitalAllocation } = await import("./pnl-math.js");
+  // Shape of the 2026-11-12 10:20 sample: ~50 STX loose, the rest in the two positions.
+  const a = capitalAllocation({ yBase: "49980000", xBase: "886", mid: 242580, lpValueY: 1850, dlmmValueY: 12640, freeUsdcxValueY: 460 });
+  const by = Object.fromEntries(a.parts.map((p) => [p.key, p]));
+  assert.ok(Math.abs(a.total - (49.98 + 0.00000886 * 242580 + 1850 + 12640 + 460)) < 1e-6);
+  assert.ok(by.dlmm.pct > 80 && by.stx.pct < 1);
+  assert.ok(Math.abs(a.parts.reduce((s, p) => s + p.pct, 0) - 100) < 1e-9);
+  // Empty parts are left out; no positions and no balances → nothing to draw.
+  assert.equal(capitalAllocation({ yBase: "0", xBase: "0", mid: 1 }).parts.length, 0);
+});
+
+test("capitalAllocation: a pending DLMM re-add is its own slice, taken out of free sBTC/USDCx (2026-11-15)", async () => {
+  const { capitalAllocation } = await import("./pnl-math.js");
+  // 0.0223 sBTC + 804.6 USDCx loose; 0.0412 sBTC + 595.85 USDCx are the re-add's (capped at what is there).
+  const a = capitalAllocation({ yBase: "0", xBase: "2230000", mid: 240_000, stxUsd: 0.26, freeUsdcxValueY: 804.6 / 0.26, dlmmPendingX: 0.0412, dlmmPendingY: 595.85 });
+  const by = Object.fromEntries(a.parts.map((p) => [p.key, p.valueY]));
+  assert.equal(by.sbtc, undefined, "all loose sBTC is the re-add's");
+  assert.ok(Math.abs(by["dlmm-pending"] - (0.0223 * 240_000 + 595.85 / 0.26)) < 1e-6);
+  assert.ok(Math.abs(by.usdcx - (804.6 - 595.85) / 0.26) < 1e-6);
+});
+
+test("dailyCapitalSeries: one point per day, live data wins over history, USD from each day's price", async () => {
+  const { dailyCapitalSeries } = await import("./pnl-math.js");
+  const h = [{ t: "2026-07-10T23:00:00Z", mid: 1, xBase: "0", yBase: "100000000", lpValueY: 0, stxUsd: 0.5 }];
+  const live = [{ t: "2026-07-10T23:59:00Z", mid: 1, xBase: "0", yBase: "200000000", lpValueY: 0, stxUsd: 0.5 }, { t: "2026-07-11T10:00:00Z", mid: 1, xBase: "0", yBase: "0", lpValueY: 0 }];
+  const r = dailyCapitalSeries(h, [], live);
+  assert.deepEqual(r.map((p) => [p.day, p.totalUsd]), [["2026-07-10", 100]], "a day without a USD price is dropped");
+});
+
+import { heartbeatUptime, heartbeatDays, walletLegs } from "./pnl-math.js";
+
+// heartbeatUptime: measured over the retained beats' own span, not the whole pilot window.
+const beatsEvery = (startIso, n, sec) => Array.from({ length: n }, (_, i) => ({ t: new Date(Date.parse(startIso) + i * sec * 1000).toISOString() }));
+
+test("heartbeatUptime: full cadence over the retained span → 100%, even when the window started long before", () => {
+  const ss = beatsEvery("2026-10-07T00:00:00Z", 2000, 1800);
+  const up = heartbeatUptime(ss, 1800, "2026-08-28T20:59:43Z");
+  assert.equal(up.beats, 2000);
+  assert.equal(up.expected, 2000);
+  assert.equal(up.pct, 100);
+});
+
+test("heartbeatUptime: missing beats inside the span lower it", () => {
+  const ss = beatsEvery("2026-11-01T00:00:00Z", 100, 1800).filter((_, i) => i % 2 === 0 || i === 99);
+  const up = heartbeatUptime(ss, 1800, "2026-11-01T00:00:00Z");
+  assert.equal(up.expected, 100);
+  assert.equal(up.beats, 51);
+});
+
+test("heartbeatUptime: no cadence or a single beat → null (n/a, never a made-up number)", () => {
+  assert.equal(heartbeatUptime(beatsEvery("2026-11-01T00:00:00Z", 5, 1800), 0, "2026-11-01T00:00:00Z"), null);
+  assert.equal(heartbeatUptime(beatsEvery("2026-11-01T00:00:00Z", 1, 1800), 1800, "2026-11-01T00:00:00Z"), null);
+});
+
+test("heartbeatDays: counts days with a beat across every source, and sees a dead day", () => {
+  const history = [{ t: "2026-08-28T23:00:00Z" }, { t: "2026-08-29T23:00:00Z" }];
+  const daily = [{ t: "2026-08-31T23:00:00Z" }];
+  const samples = [{ t: "2026-09-01T10:00:00Z" }, { t: "2026-09-01T11:00:00Z" }];
+  assert.deepEqual(heartbeatDays("2026-08-28T20:59:43Z", "2026-09-01T11:00:00Z", [history, daily, samples, undefined]), { covered: 4, total: 5 });
+});
+
+test("walletLegs: sums a multi-bin DLMM swap per asset and reads STX from stx_transfers, not stx_sent", () => {
+  const me = "SPME", pool = "SMPOOL", sb = "x.sbtc::sbtc", us = "x.usdcx::usdcx";
+  const r = {
+    stx_sent: "1100300000", // includes the 0.3 STX fee
+    ft_transfers: [
+      { asset_identifier: us, amount: "228238218", sender: pool, recipient: me },
+      { asset_identifier: us, amount: "51847118", sender: pool, recipient: me },
+      { asset_identifier: sb, amount: "100", sender: pool, recipient: "SPOTHER" },
+    ],
+    stx_transfers: [
+      { amount: "859050959", sender: me, recipient: pool },
+      { amount: "194949041", sender: me, recipient: pool },
+    ],
+  };
+  const legs = walletLegs(r, (a) => a === me, { [sb]: { sym: "sBTC", dp: 8 }, [us]: { sym: "USDCx", dp: 6 } });
+  assert.deepEqual(legs.sent, { STX: 1054 });
+  assert.equal(Math.round(legs.received.USDCx * 1e6), 280085336);
+  assert.equal(legs.received.sBTC, undefined);
+});
