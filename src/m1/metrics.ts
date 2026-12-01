@@ -88,7 +88,12 @@ export interface MetricsSample {
 // losses on the dashboard's HODL comparison and as drawdown in the agent's own risk checks.
 // allocated: the venue an owner deposit was given to by an attended command (m1:flow -- allocate).
 // An unallocated deposit is an "owner" reservation claim: no venue trades it (owner-claims.ts).
-export interface CapitalFlow { t: string; txid: string; stx: number; note?: string; allocated?: string }
+// `stx` is signed (negative = withdrawal) and in STX, so every STX-unit consumer (dashboard HODL,
+// STX drawdown) keeps working. A non-STX flow (e.g. a USDCx withdrawal) also carries its asset, its
+// base-unit amount and its USD value at the time; `stx` is then its STX equivalent at that time, and
+// the USD drawdown uses the fixed `usd` instead (withdrawnUsd), so an STX price move after the
+// withdrawal can't distort it.
+export interface CapitalFlow { t: string; txid: string; stx: number; note?: string; allocated?: string; asset?: string; amount?: string; usd?: number }
 // The same capital moved from one agent address to another. The transfers are not capital flows:
 // nothing entered or left the operation, it changed address.
 export interface WalletMigration { t: string; from: string; to: string; txids: string[]; note?: string }
@@ -251,12 +256,28 @@ export function currentDrawdown(portfolioYNow: number, nowT = new Date().toISOSt
 }
 
 /** Net STX withdrawn (withdrawals minus deposits) in the window (afterT, upToT]. null = open end. */
-export function withdrawnStx(flows: CapitalFlow[], afterT: string | null, upToT: string | null): number {
+export function withdrawnStx(flows: CapitalFlow[], afterT: string | null, upToT: string | null, opts: { stxOnly?: boolean } = {}): number {
   const a = afterT === null ? -Infinity : Date.parse(afterT);
   const b = upToT === null ? Infinity : Date.parse(upToT);
   return flows.reduce((sum, f) => {
     const t = Date.parse(f.t);
+    if (opts.stxOnly && isFixedUsdFlow(f)) return sum;
     return t > a && t <= b ? sum - f.stx : sum;
+  }, 0);
+}
+
+/** A non-STX flow valued in USD when it happened (see CapitalFlow). */
+export function isFixedUsdFlow(f: CapitalFlow): boolean {
+  return !!f.asset && f.asset !== "stx" && typeof f.usd === "number" && Number.isFinite(f.usd);
+}
+
+/** Net USD withdrawn by non-STX flows in (afterT, upToT]: positive for withdrawals. */
+export function withdrawnUsd(flows: CapitalFlow[], afterT: string | null, upToT: string | null): number {
+  const a = afterT === null ? -Infinity : Date.parse(afterT);
+  const b = upToT === null ? Infinity : Date.parse(upToT);
+  return flows.reduce((sum, f) => {
+    const t = Date.parse(f.t);
+    return isFixedUsdFlow(f) && t > a && t <= b ? sum - f.usd! : sum;
   }, 0);
 }
 

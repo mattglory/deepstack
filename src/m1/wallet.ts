@@ -111,7 +111,7 @@ export async function getStxBalance(
   return { stx: Number(micro) / 1e6, microStx: micro };
 }
 
-async function ftBalance(address: string, network: Network, assetId: string): Promise<bigint> {
+export async function ftBalance(address: string, network: Network, assetId: string): Promise<bigint> {
   if (network === "mainnet" && currentChainTip()) return nodeFtBalance(address, assetId); // R105-1
   const j = await hiroJson<{ fungible_tokens?: Record<string, { balance?: string }> }>(
     network,

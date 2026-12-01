@@ -91,9 +91,13 @@ export function drawdownInputs(
   portfolioY: number,
   withdrawnY: number,
   usdPerStx: number,
+  // Non-STX withdrawals at their USD value when made (metrics.ts withdrawnUsd), with `stxOnlyY` the
+  // STX withdrawals alone. Omitted: every withdrawal is in withdrawnY, revalued at today's price.
+  fixed?: { stxOnlyY: number; usd: number },
 ): { start: number; now: number; unit: "usd" | "y" } {
   if (b.portfolioUsd !== undefined && b.portfolioUsd > 0 && usdPerStx > 0) {
-    return { start: b.portfolioUsd, now: (portfolioY + withdrawnY) * usdPerStx, unit: "usd" };
+    const now = fixed ? (portfolioY + fixed.stxOnlyY) * usdPerStx + fixed.usd : (portfolioY + withdrawnY) * usdPerStx;
+    return { start: b.portfolioUsd, now, unit: "usd" };
   }
   return { start: b.portfolioY, now: portfolioY + withdrawnY, unit: "y" };
 }

@@ -41,7 +41,7 @@ import { isKilled } from "./kill.js";
 import { tuneParams, type MarketState, type TunedParams } from "./ai/tune.js";
 import { getExternalMid, assessSafety, defaultSafetyParams, type SafetyResult } from "./safety.js";
 import { checkNonceSafety } from "./nonce-safety.js";
-import { recordSample, loadHistory, adjustLpBasis, currentDrawdown, loadCapitalFlows, withdrawnStx, loadWalletMigrations } from "./metrics.js";
+import { recordSample, loadHistory, adjustLpBasis, currentDrawdown, loadCapitalFlows, withdrawnStx, withdrawnUsd, loadWalletMigrations } from "./metrics.js";
 import { loadXykTrades, saveXykTrades, loadDrawdownBaseline, saveDrawdownBaseline, baselineMismatch, drawdownBaselinePath, drawdownInputs } from "./risk-state.js";
 import { decideAllocation, defaultAllocationParams, type Regime } from "./allocation.js";
 import { decideHaven, defaultHavenParams } from "./haven.js";
@@ -950,7 +950,9 @@ export async function main() {
         // Compared in USD when the baseline has a USD value (drawdownInputs): in STX terms an STX
         // rally alone read as a loss on capital that is mostly sBTC and USDCx.
         ...(() => {
-          const d = drawdownInputs({ portfolioY: sessionStart, portfolioUsd: sessionStartUsd }, snap.portfolioY, withdrawnStx(loadCapitalFlows(), sessionStartT, null), snap.usdPerStx);
+          const flows = loadCapitalFlows();
+          const d = drawdownInputs({ portfolioY: sessionStart, portfolioUsd: sessionStartUsd }, snap.portfolioY, withdrawnStx(flows, sessionStartT, null), snap.usdPerStx,
+            { stxOnlyY: withdrawnStx(flows, sessionStartT, null, { stxOnly: true }), usd: withdrawnUsd(flows, sessionStartT, null) });
           return { portfolioStx: d.now, sessionStartStx: d.start };
         })(),
       },
