@@ -20,7 +20,7 @@ A DLMM recenter is a sequence of transactions: withdraw, up to six swaps, then r
 
 **How fast it takes effect:**
 - Today the agent checks KILL at the start of each 30-minute cycle, and the DLMM and flash executors check it before they start.
-- A change under review (C8) re-checks KILL before **every** broadcast inside a multi-step sequence, so a halt also lands between steps of a recenter already in progress.
+- Since C8 (#58, merged and deployed), it also re-checks KILL before **every** broadcast inside a multi-step sequence, so a halt lands between the steps of a recenter already in progress.
 
 ## Install (operator, as root on the VPS)
 
