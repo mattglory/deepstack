@@ -9,6 +9,9 @@
 # share it privately (it describes the host's defences), not in the public repo.
 
 set -uo pipefail
+# One collation for sort and comm, whatever the server's locale: otherwise comm can report
+# "not in sorted order" and miss names (the bug that aborted a deploy half-way, #100).
+export LC_ALL=C
 APP="${DEEPSTACK_APP_DIR:-/opt/deepstack}"
 SERVICE="${DEEPSTACK_SERVICE:-deepstack-agent}"
 sec() { printf '\n=== %s ===\n' "$1"; }
@@ -60,7 +63,9 @@ run systemctl status "$SERVICE" --no-pager
 run systemctl show "$SERVICE" -p ExecStart -p User -p WorkingDirectory -p Restart -p NRestarts -p ActiveEnterTimestamp -p ProtectSystem -p ReadWritePaths -p NoNewPrivileges
 run sh -c "systemctl cat $SERVICE | diff - $APP/deploy/deepstack-agent.service && echo 'unit matches repo copy'"
 run systemctl list-units --type=service --state=running --no-pager
-run sh -c "ps -eo user,pid,etime,cmd --sort=user | grep -v '\[' | head -60"
+# Process names only (comm), not full command lines: a process holding a secret in argv
+# would otherwise print it here. The agent's own command line is in ExecStart above.
+run sh -c "ps -N --ppid 2 -p 2 -o user,pid,etime,comm --sort=user | head -60"   # -N --ppid 2 -p 2: skip kernel threads
 run sh -c "crontab -l 2>/dev/null; ls -l /etc/cron.d; systemctl list-timers --no-pager | head -20"
 run sh -c "systemd-analyze security $SERVICE --no-pager 2>/dev/null | tail -25"
 command -v docker >/dev/null && { run docker ps -a --format '{{.Names}} {{.Image}} {{.Status}} {{.Ports}}'; run sh -c "docker info --format 'rootless={{.SecurityOptions}} live-restore={{.LiveRestoreEnabled}}' 2>/dev/null"; run sh -c "getent group docker"; } || echo "docker: not installed"
