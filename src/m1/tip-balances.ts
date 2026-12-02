@@ -25,6 +25,21 @@ export async function nodeStxBalance(address: string): Promise<bigint> {
   });
 }
 
+/**
+ * The account nonce from /v2/accounts at the pinned block: the next nonce to use, i.e. the number
+ * of this account's transactions confirmed so far (live shape checked 2026-12-02:
+ * `"nonce":105` beside Hiro's `last_executed_tx_nonce: 104`). Used by read-consistency.ts.
+ */
+export async function nodeAccountNonce(address: string): Promise<bigint> {
+  return withRpc(async (baseUrl) => {
+    const r = await hiroFetch(baseUrl)(`${baseUrl}/v2/accounts/${address}?proof=0`);
+    if (!r.ok) throw new Error(`account read: HTTP ${r.status}`);
+    const j = (await r.json()) as { nonce?: unknown };
+    if (typeof j.nonce !== "number" || !Number.isSafeInteger(j.nonce) || j.nonce < 0) throw new Error("account read: unexpected nonce");
+    return BigInt(j.nonce);
+  });
+}
+
 /** A SIP-010 balance (base units) via the token contract's `get-balance`. `assetId` is "<contract>::<asset>". */
 export async function nodeFtBalance(address: string, assetId: string): Promise<bigint> {
   const [contractAddress, contractName] = assetId.split("::")[0].split(".");
