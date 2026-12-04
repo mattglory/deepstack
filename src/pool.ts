@@ -4,15 +4,24 @@
 // straight from on-chain reserves, so it works even for pools whose ticker
 // last_price is 0 (no recent trades). This mid is what the MM core quotes around.
 //
-// PoC-spike code, superseded by src/m1/ for anything live — src/index.ts (the only
-// caller) picks whichever pool ranks highest by liquidity among "BTC-flavoured" pools
-// with no filter on pool type. Constant-product pricing is only correct for an XYK
-// pool; applied to a stableswap-curve pool it gives a wrong mid. The live agent never
-// hits this path (src/m1/contracts.ts targets one known XYK pool directly), so this
-// has never mispriced anything real, but do not reuse this function generically
-// without adding that filter first (found via external review, 2026-09).
+// PoC-spike code, superseded by src/m1/ for anything live. Constant-product pricing is
+// only correct for an XYK pool; applied to a stableswap-curve pool (two pegged assets) it
+// gives a wrong mid (the spike once printed 1 sBTC = 0.618 pBTC). src/index.ts (the only
+// caller) therefore prices only pools isXykPool() accepts. The live agent never hits this
+// path (src/m1/contracts.ts targets one known XYK pool directly), so this has never
+// mispriced anything real (found via external review, 2026-09).
 
 import { callNoArgReadOnly, getDecimals } from "./stacks.js";
+
+/**
+ * True only for a Bitflow constant-product pool (contract name `xyk-pool-…`), the one pool
+ * type midFromReserves prices correctly. Anything else (a stableswap, an unknown type) is
+ * refused rather than guessed: positive match, not a stableswap blacklist.
+ */
+export function isXykPool(principal: string): boolean {
+  const name = principal.includes(".") ? principal.slice(principal.indexOf(".") + 1) : principal;
+  return /^xyk-pool-/.test(name);
+}
 
 /**
  * Constant-product mid (Y per 1 X) computed directly from the bigint reserves.

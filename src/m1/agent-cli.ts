@@ -3,9 +3,10 @@
 //
 // Each cycle: safety gate → (if LP enabled) move toward target LP allocation →
 // else rebalance free inventory toward the target x/y value split via swaps.
-// OBSERVE by default; LIVE requires --live AND --yes-mainnet, mainnet-only, caps,
-// fee headroom, and per-tx confirmation, capped at --max-trades successful XYK trades over the
-// agent's lifetime (persisted, journal/xyk-trades.json).
+// OBSERVE by default; LIVE requires --live AND --yes-mainnet, mainnet-only, caps and fee
+// headroom. There is no interactive per-transaction confirmation: each broadcast is followed
+// by waiting for it to confirm on chain (waitForTx) before the cycle goes on. Capped at
+// --max-trades successful XYK trades over the agent's lifetime (persisted, journal/xyk-trades.json).
 //
 //   npm run m1:agent
 //   PAIR=stx-aeusdc npm run m1:agent -- --interval 60

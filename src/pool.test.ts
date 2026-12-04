@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { midFromReserves } from "./pool.js";
+import { midFromReserves, isXykPool } from "./pool.js";
 
 test("midFromReserves: identical to the naive Number ratio at live reserve sizes", () => {
   // sBTC-STX: x ~= 1.96 sBTC (8dp), y ~= 770,008 STX (6dp)
@@ -28,4 +28,14 @@ test("Number() drops integer precision above 2^53 (the reason this is done in Bi
 
 test("midFromReserves: empty x-reserve returns 0, not Infinity", () => {
   assert.equal(midFromReserves(0n, 1000n, 6, 6), 0);
+});
+
+test("isXykPool: only constant-product pools are priced; stableswaps and unknown types are skipped", () => {
+  const BF = "SM1793C4R5PZ4NS4VQ4WMP7SKKYVH8JZEWSZ9HCCR";
+  assert.equal(isXykPool(`${BF}.xyk-pool-sbtc-stx-v-1-1`), true);
+  assert.equal(isXykPool("xyk-pool-stx-aeusdc-v-1-2"), true);
+  // the pool the spike used to misprice (1 sBTC = 0.618 pBTC, two BTC-pegged assets)
+  assert.equal(isXykPool(`${BF}.stableswap-pool-sbtc-pbtc-v-1-1`), false);
+  assert.equal(isXykPool(`${BF}.dlmm-pool-sbtc-usdcx-v-1-bps-10`), false);
+  assert.equal(isXykPool(""), false);
 });

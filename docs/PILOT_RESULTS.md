@@ -75,7 +75,8 @@ one to answer the other.
 **97.3%** — 1,401 of 1,440 expected 30-minute heartbeats, over the full 720 hours
 (30 days) of the pilot. The gap is almost entirely third-party infrastructure blips
 (Hiro API rate limits and transient 503/504s), each self-healing within one 30-minute
-cycle; see Lessons Learned for the one real incident.
+cycle. Lessons Learned covers the four real incidents (three inside the pilot window, one
+just after it).
 
 ## Spread / divergence history
 
