@@ -239,4 +239,4 @@ confirmed clean.
 - Live dashboard: https://dashboard-two-alpha-t9c0vbn07m.vercel.app
 - Repo: https://github.com/mattglory/deepstack
 - Every transaction cited above is on the [Stacks explorer](https://explorer.hiro.so/?chain=mainnet) under the wallet address at the top of this doc
-- `npm run m2:pnl` regenerates the headline numbers directly from `journal/*.jsonl` and `dashboard/metrics.json` — nothing here is asserted without a reproducible source
+- The pilot window's heartbeats are archived in the repo, [`dashboard/pilot-2026-09.json`](../dashboard/pilot-2026-09.json), copied unchanged from the telemetry the agent published at the close (gist revision `4ef63a0f`, sha256 recorded in the file). `METRICS_PATH=dashboard/pilot-2026-09.json npm run m2:pnl` regenerates the uptime (97.3%, 1,401/1,440), the portfolio (4,490.13 → 3,868.67 STX) and the vs-HODL figure (-1.08%) from it. The transaction columns also need `journal/*.jsonl`, which stays on the agent's host; every transaction is on chain under the wallet above.

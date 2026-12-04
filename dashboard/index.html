@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-sS7NBe8vsOBlKZLP0hsduWIoXkj7NoNbDHSRnos5xMw='; style-src 'unsafe-inline'; connect-src 'self' https://api.mainnet.hiro.so https://gist.githubusercontent.com; img-src 'self' data:; base-uri 'none'; form-action 'none'" />
     <title>DeepStack — live metrics</title>
     <style>
       :root {
@@ -148,10 +149,8 @@
     </div>
 
     <script type="module">
-      import { hodlNow, ilAdjustedReturn, isPlausibleAgainstHodl, organicApr, adjustedPortfolio, withdrawnUpTo, agentWallets, trackRecordEnd, capitalAllocation, dailyCapitalSeries, heartbeatUptime, heartbeatDays, walletLegs } from "./pnl-math.js";
+      import { hodlNow, ilAdjustedReturn, isPlausibleAgainstHodl, organicApr, adjustedPortfolio, withdrawnUpTo, knownWallets, pickTelemetry, trackRecordEnd, capitalAllocation, dailyCapitalSeries, heartbeatUptime, heartbeatDays, walletLegs } from "./pnl-math.js";
       const CFG = {
-        // Fallback until telemetry loads; telemetry's wallet + walletMigrations take over after.
-        wallet: "SP33TPST13VDWXV25YS08PDYJ383597BJJYHP4YV4",
         api: "https://api.mainnet.hiro.so",
         sbtcAsset: "SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-token::sbtc-token",
         usdcxAsset: "SP120SBRBQJ00MCWS7TM5R8WJNTTKD5K0HFRC2CNE.usdcx::usdcx-token",
@@ -188,9 +187,10 @@
       };
       const tstr = (s) => (s ? new Date(s * 1000).toISOString().slice(0, 16).replace("T", " ") : "—");
       const $ = (id) => document.getElementById(id);
-      // The agent's addresses. CFG.wallet until the telemetry loads; after a key rotation the
-      // telemetry names the new wallet, and the earlier ones stay in the activity history.
-      let wallets = agentWallets(null, CFG.wallet);
+      // The agent's addresses: fixed in pnl-math.js (AGENT_WALLETS), never taken from the telemetry,
+      // so a tampered gist can't point balances and activity at another wallet (DSA-21). The
+      // earlier wallets stay in the activity history.
+      const wallets = knownWallets();
       const isAgent = (addr) => wallets.all.includes(addr);
 
       async function getJson(p) { const r = await fetch(CFG.api + p); if (!r.ok) throw new Error(p + " → " + r.status); return r.json(); }
@@ -529,7 +529,6 @@
       }
 
       function renderPilot(m) {
-        wallets = agentWallets(m, CFG.wallet);
         if (m && m.lpBasis) agentLpBasis = m.lpBasis;
         if (m && m.dlmmBasis) agentDlmmBasis = m.dlmmBasis;
         agentDlmmFees = m && m.dlmmFees ? m.dlmmFees : null;
@@ -607,8 +606,16 @@
             ? small("IL-adjusted return", `n/a<div class="sub2">measuring — see Economics for LP/DLMM P&L net of IL</div>`)
             : small("IL-adjusted return", `<span style="color:${ilAdj >= 0 ? "var(--ok)" : "var(--bad)"}">${ilAdj >= 0 ? "+" : ""}${ilAdj.toFixed(3)}%</span><div class="sub2">vs full HODL baseline (${fmt(adjustedPortfolio(m, last), 1)} vs ${fmt(hodlNowVal, 1)} STX)${withdrawnUpTo(m, last.t) > 0 ? ` · incl. ${fmt(withdrawnUpTo(m, last.t), 1)} STX withdrawn by the owner` : ""}</div>`);
 
+        // The official pilot's uptime, from the archived pilot-window heartbeats
+        // (pilot-2026-09.json, copied from the telemetry published at the close): the same figure
+        // as docs/PILOT_RESULTS.md, fixed, not a running number that drifts with later operation.
+        const pu = pilotArchive ? heartbeatUptime(pilotArchive.samples, pilotArchive.intervalSec, pilotArchive.pilotStartedAt) : null;
+        const pilotTile = pu
+          ? small("Pilot uptime", `${pu.pct.toFixed(1)}%<div class="sub2">${fmt(pu.beats, 0)} of ${fmt(pu.expected, 0)} heartbeats · ${pilotArchive.pilotStartedAt.slice(0, 10)} → ${pilotArchive.pilotEndedAt.slice(0, 10)} (closed, archived)</div>`)
+          : "";
         tiles.innerHTML =
-          small("Uptime", `${uptime}<div class="sub2">${upSub}</div>`) +
+          pilotTile +
+          small(pu ? "Uptime, recent" : "Uptime", `${uptime}<div class="sub2">${upSub}</div>`) +
           ilTile +
           small("Last heartbeat", `${tstr(t1 / 1000)}<div class="sub2">${staleMin < 90 ? "live" : `stale ${fmt(staleMin, 0)}m`}</div>`) +
           small("Cadence", m.intervalSec > 0 ? `${m.intervalSec}s` : "manual");
@@ -665,6 +672,8 @@
       // day's STX price. Owner deposits and withdrawals are marked: a step there is capital
       // moving in or out, not profit or loss.
       let historyDays = null;
+      let pilotArchive = null; // pilot-2026-09.json: the closed pilot window's heartbeats
+      let telemetryRejected = []; // why a telemetry copy was not believed (pickTelemetry)
       const CAP_ORDER = ["usdcx", "dlmm", "dlmm-pending", "dlmm-extra", "xyk", "sbtc", "stx"];
       const CAP_LABEL = { stx: "Free STX", sbtc: "Free sBTC", xyk: "XYK position", dlmm: "DLMM position", "dlmm-pending": "DLMM, re-add pending", "dlmm-extra": "DLMM, other pairs", usdcx: "Free USDCx" };
       const CAP_COL = { stx: "var(--stx)", sbtc: "var(--btc)", xyk: "#2bb3a3", dlmm: "var(--blue)", "dlmm-pending": "#7aa7f5", "dlmm-extra": "#a371f7", usdcx: "var(--muted)" };
@@ -720,12 +729,15 @@
 
       async function loadPilot() {
         if (historyDays === null) historyDays = (await fetchMetrics("history.json")) ?? { days: [] };
+        if (pilotArchive === null) pilotArchive = (await fetchMetrics("pilot-2026-09.json")) ?? false;
         const sources = ["metrics.json"];
         if (CFG.metricsMirror) sources.push(CFG.metricsMirror);
-        const copies = (await Promise.all(sources.map(fetchMetrics))).filter((m) => m && m.updated);
-        copies.sort((a, b) => new Date(b.updated) - new Date(a.updated));
-        renderPilot(copies[0] ?? null);
-        renderCapitalHistory(copies[0] ?? null);
+        // A copy with a future time, or naming a wallet that isn't the agent's, is not rendered (DSA-21).
+        const { m, rejected } = pickTelemetry(await Promise.all(sources.map(fetchMetrics)));
+        telemetryRejected = rejected;
+        renderPilot(m);
+        renderCapitalHistory(m);
+        if (!m && rejected.length) $("pilotNote").textContent = `Telemetry not shown: ${rejected.join("; ")}.`;
       }
 
       async function load() {
@@ -748,7 +760,8 @@
           const txs = merge(tts.map((tt) => tt.results || [])).slice(0, 50);
           const pilotTxs = agentPilotStart ? merge(await Promise.all(wallets.all.map((w) => fetchAllSince(w, agentPilotStart)))) : null;
           render(bal, txs, pilotTxs);
-          $("status").innerHTML = `updated ${new Date().toUTCString().slice(17, 25)} UTC`;
+          $("status").textContent = `updated ${new Date().toUTCString().slice(17, 25)} UTC` +
+            (telemetryRejected.length ? ` · ignored a telemetry copy: ${telemetryRejected.join("; ")}` : "");
         } catch (e) { $("status").textContent = "error: " + e.message; }
       }
       // Pilot telemetry first so the portfolio tile has the agent's LP valuation on first paint.
