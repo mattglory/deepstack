@@ -51,6 +51,7 @@ import { realizedVolDaily } from "./lvr.js";
 import { appendJournal, pingHealthcheck } from "./journal.js";
 import { publishMetrics, isPublishConfigured } from "./publish.js";
 import { withRpc, hiroFetch, atChainTip, currentChainTip } from "./rpc.js";
+import { rpcUsage, budgetStatus, rpcBudgetPerMin, rpcBudgetAlertPct } from "./rpc-budget.js";
 import { findArb } from "./arb.js";
 import { paperPnl, btcFundingRate8h } from "./hedged-paper.js";
 import { createSupervisor, briefError, type Supervisor } from "./supervise.js";
@@ -1110,8 +1111,17 @@ export async function main() {
       // root cause and would have surfaced here too, had this existed then. A good XYK cycle
       // still pings "ok" even when DLMM, flash, or publish fails — a signal to look, not a
       // claim the whole tick failed.
+      // RPC budget (D2, rpc-budget.ts): measured here, after the cycle's reads, broadcasts and
+      // DLMM steps, so the count covers the whole burst. Attention, not a gate — trading already
+      // happened; the alert exists so rate-limit pressure is seen before reads start failing.
+      const rpc = rpcUsage();
+      const rpcAlert = budgetStatus(rpc, rpcBudgetPerMin(), rpcBudgetAlertPct());
+      if (rpcAlert) {
+        console.warn(`  ⚠ [rpc-budget] ${rpcAlert}`);
+        appendJournal({ t: new Date().toISOString(), type: "rpc-budget", reason: rpcAlert, requests: rpc.requests, rateLimited: rpc.rateLimited });
+      }
       ownTxLastCycle = ownTxThisCycle;
-      await pingHealthcheck(dlmmFailedThisTick || flashFailedThisTick || publishFailed || reservationAlertThisTick || riskStateProblems.length ? "fail" : "ok");
+      await pingHealthcheck(dlmmFailedThisTick || flashFailedThisTick || publishFailed || reservationAlertThisTick || riskStateProblems.length || rpcAlert ? "fail" : "ok");
     }
   };
 
