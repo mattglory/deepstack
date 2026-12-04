@@ -83,6 +83,8 @@ Every variable the code reads from the environment (`.env` on the agent host, or
 | `POOL_WATCH_PATH` |  | `"journal/pool-watch.jsonl"` | m1/pool-watch-cli.ts | Read-only candidate-pool watch log |
 | `RESERVATION_MODE` |  | `"enforce-xyk"` | m1/agent-cli.ts | `enforce-xyk` (stage 2: the XYK sizes from its share) \| `shadow` (log only; one-line rollback) |
 | `RPC_TIMEOUT_MS` |  | `15_000` | m1/rpc.ts | Per-attempt RPC timeout |
+| `RPC_BUDGET_PER_MIN` |  | `900` with `HIRO_API_KEY`, else `50` | m1/rpc-budget.ts | Stacks API requests/min the budget alert compares against (D2); set to the provider plan's limit |
+| `RPC_BUDGET_ALERT_PCT` |  | `80` | m1/rpc-budget.ts | Alert when the trailing-minute request count reaches this % of `RPC_BUDGET_PER_MIN` (any HTTP 429 always alerts) |
 | `SENDER_ADDRESS` |  | `"SP000000000000000000002Q6VF78"` | config.ts |  |
 | `STACKS_ACCOUNT_INDEX` |  | `0` | m1/wallet.ts | Account derived from a seed phrase (ignored for a hex key) |
 | `STACKS_API` |  | `"https://api.mainnet.hiro.so"` | config.ts | Primary Stacks API (https only since C8) |
