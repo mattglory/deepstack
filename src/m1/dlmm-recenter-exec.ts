@@ -33,7 +33,7 @@ import { binRangeFromVol, type RangeOpts } from "./dlmm-position.js";
 import { executeDescriptor } from "./dlmm-execute.js";
 import { checkNonceSafety } from "./nonce-safety.js";
 import { briefError } from "./supervise.js";
-import { loadPending, savePending, clearPending, pendingStatePath, type PendingReadd } from "./dlmm-pending-state.js";
+import { loadPending, savePending, clearPending, pendingStatePath, otherPairPendingHoldReason, type PendingReadd } from "./dlmm-pending-state.js";
 import { clearDeposit, depositPath } from "./dlmm-fees.js";
 import { isPrimaryPair, pairSetting, pairSettingName } from "./dlmm-pairs.js";
 import { recordDepositFromTx } from "./dlmm-fees-record.js";
@@ -451,6 +451,12 @@ export async function recenterOnce(w: Wallet, cfg: RecenterConfig, live: boolean
     halfWidth, executed: false,
   };
   if (dec.action === "hold" || !live) return base;
+  // R89-1: the pairs share one wallet. While ANOTHER pair's re-add is pending, its withdrawn
+  // tokens sit loose in the balance this pair's open would size from and its recenter's swaps
+  // would spend (capToTarget caps to the recorded amounts, not to what is actually this pair's).
+  // Holds attended opens too: complete or abandon the other pair's re-add first.
+  const crossHold = otherPairPendingHoldReason(pendingPath);
+  if (crossHold) return { ...base, action: "hold", reason: crossHold, skipped: true };
   // An extra pair (dlmm-pairs.ts) is never opened by the agent: an open sizes from wallet balances
   // the XYK position and the primary pair also draw on. Opening is attended (cfg.force).
   if (dec.action === "open" && !isPrimaryPair(cfg.pair) && !cfg.force) {
