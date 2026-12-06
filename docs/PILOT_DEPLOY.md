@@ -4,7 +4,7 @@ The M2 pilot needs the agent running continuously on mainnet at ≥95% uptime. T
 allows roughly **36 hours of downtime across 30 days**, so the goal here is boring: a
 process that restarts itself, tells you when it's unhappy, and holds its evidence safely.
 
-This box will hold a **seed phrase for a funded mainnet wallet**. Treat it as a hot wallet
+This box holds the **signing key for a funded mainnet wallet**. Treat it as a hot wallet
 host, not a dev box.
 
 ---
@@ -30,7 +30,10 @@ still worth a plan rather than assuming it'll never need to move.
 - **Routine:** no fixed rotation schedule during the pilot — the cost of rotating
   (deriving a new wallet, unwinding and rebuilding every LP/DLMM position, re-pointing
   the agent) outweighs the benefit for a key already scoped to pilot inventory only.
-  Revisit if this moves from a fixed-term pilot to a standing deployment.
+  Revisit if this moves from a fixed-term pilot to a standing deployment. *Update
+  (2026-11): the pilot is over and the agent is a standing deployment; the key was rotated
+  on 11 November 2026 with the procedure below. A routine rotation schedule has not been set
+  yet.*
 - **Triggered:** rotate immediately on any suspected VPS compromise, any operator
   access change you can't fully account for, or any sign the key material left this box.
 - **Procedure** (`npm run m1:rotate-key`, run on the VPS in `/opt/deepstack`; the new key is
@@ -89,22 +92,35 @@ It creates the `deepstack` service user, installs Node 22 LTS + git, switches ss
 key-only, enables the ssh-only firewall, and turns on unattended security updates.
 Read `deploy/provision.sh` before piping to bash — it's 50 lines on purpose.
 
-## 3. Install
+## 3. Install, update and roll back
+
+Deploy a **specific, reviewed commit**: one that is on `main` and whose CI passed. Fetch the
+script from that same commit, read it, then run it as root:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/mattglory/deepstack/main/deploy/install.sh | bash
+SHA=<full 40-character commit sha from main>
+curl -fsSLo install.sh https://raw.githubusercontent.com/mattglory/deepstack/$SHA/deploy/install.sh
+less install.sh
+bash install.sh $SHA             # build + activate; does NOT restart
+bash install.sh $SHA --restart   # same, then restart the agent and show its log
+bash install.sh --status         # current / previous release, kill switch, service
+bash install.sh --rollback --restart
 ```
 
-`deploy/install.sh` clones/updates the repo into `/opt/deepstack`, installs deps, runs the
-full test suite + typecheck (a red suite aborts the install), and installs — but does NOT
-enable — the systemd unit. Re-running it later is the update path: it never touches
-`.env`, `journal/`, or the telemetry file.
+**What it does (hardened 2026-11, assessment DSA-03 / DSA-23):**
+- **Refuses** a commit that is not on `origin/main`, or whose `test` and `contract-test` checks did not pass.
+- **Builds** the release in `/opt/deepstack-releases/<sha>`:
+  - as the unprivileged `deepstack-build` user, who cannot read `.env`;
+  - with `npm ci --ignore-scripts`, so the lockfile is enforced and no install script runs as root;
+  - runs **no tests on the host** (CI is the gate). It only smoke-checks that the TypeScript runtime loads.
+- **Activates** the release into `/opt/deepstack`. Code is root-owned and only readable by the agent's user. `journal/` and `dashboard/` stay writable by the agent, and `journal/` is created up front. It never touches `.env*`, `journal/`, `KILL` or `dashboard/metrics.json`.
+- **Keeps** the previous release for `--rollback`, and the last 5 builds.
+- **Logs** every deploy and rollback to `/var/log/deepstack-deploys.log`, which doubles as the deploy log in `docs/CHANGE_MANAGEMENT.md`.
+- **Restarts** only with `--restart`. Without it, the running agent keeps its old code until you restart, and the script says so.
 
-**`journal/` won't exist yet.** It's gitignored — local runtime evidence, not something a
-clone ships with. The agent creates it itself on its first tick (`mkdirSync` in
-`journal.ts`), so any command below that reads `journal/...` (verification, `grep`, `tail`)
-only works after the agent has actually run at least once. This is expected, not a broken
-step — see §6 for the order these actually happen in.
+**Emergency only:** `DEEPSTACK_SKIP_CI_CHECK="<reason>" bash install.sh $SHA`. The reason is logged.
+
+**First install on a box set up before 2026-11:** the first run changes `/opt/deepstack` ownership. The directory becomes root-owned (group `deepstack`, 0750), and the code root-owned. `.env` is left as it is (owned by `deepstack`, 0600).
 
 ## 4. Secrets
 
@@ -265,7 +281,9 @@ Opening one, attended (agent paused with `touch KILL`):
 5. Add `DLMM_EXTRA_PAIRS=stx-sbtc` (observe first), restart, check the `[dlmm stx-sbtc]` line; only then
    set `DLMM_EXTRA_LIVE=1`. Remove `KILL`.
 
-## Open issues to settle before 1 September
+## Pre-pilot open issues (August 2026, kept as a record)
+
+*These were settled or overtaken before or during the pilot; current state is in the sections above.*
 
 **~~Telemetry does not reach the public dashboard.~~ Resolved** — gist mirror, see §5b.
 Remaining setup is operational: create the gist + token, set `CFG.metricsMirror`, redeploy

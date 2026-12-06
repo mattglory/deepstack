@@ -57,6 +57,6 @@ case "${1:-status}" in
     ssh "$HOST" 'rm -f /opt/deepstack/KILL && echo "kill switch cleared — trading resumes next cycle"'
     ;;
   *)
-    echo "usage: watch.sh [status|logs|errors|kill|resume]"
+    echo "usage: watch.sh [status|logs|errors|report|sync|pilot-start|kill|resume]"
     ;;
 esac

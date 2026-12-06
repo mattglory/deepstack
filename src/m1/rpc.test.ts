@@ -5,7 +5,7 @@
 
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { withRpc, endpoints, hiroHeaders, hiroFetch, redactEndpoint } from "./rpc.js";
+import { withRpc, endpoints, hiroHeaders, hiroFetch, redactEndpoint, isTipMiss, retryOnTipMiss } from "./rpc.js";
 
 const PRIMARY = "https://api.mainnet.hiro.so";
 
@@ -190,4 +190,30 @@ test("hiroFetch: requests made inside a withRpc attempt carry that attempt's sig
   }
   assert.ok(got, "signal attached");
   assert.equal(got.aborted, true);
+});
+
+test("isTipMiss: the two live errors count; others don't", () => {
+  assert.equal(isTipMiss(new Error('Error calling read-only function. Response 404: Not Found. ... failed with the message: "Chain tip not found"')), true);
+  assert.equal(isTipMiss(new Error("account read: HTTP 404")), true);
+  assert.equal(isTipMiss(new Error("account read: HTTP 429")), false);
+  assert.equal(isTipMiss(new Error("latest block: unexpected response")), false);
+});
+
+test("retryOnTipMiss: one retry on a tip miss, then succeeds", async () => {
+  let calls = 0, retried = 0;
+  const v = await retryOnTipMiss(async (n) => { calls++; if (n === 0) throw new Error("Chain tip not found"); return "ok"; }, { onRetry: () => retried++ });
+  assert.equal(v, "ok");
+  assert.deepEqual([calls, retried], [2, 1]);
+});
+
+test("retryOnTipMiss: a second tip miss is thrown (no loop)", async () => {
+  let calls = 0;
+  await assert.rejects(retryOnTipMiss(async () => { calls++; throw new Error("account read: HTTP 404"); }), /404/);
+  assert.equal(calls, 2);
+});
+
+test("retryOnTipMiss: other errors are thrown at once, no retry", async () => {
+  let calls = 0;
+  await assert.rejects(retryOnTipMiss(async () => { calls++; throw new Error("HTTP 429"); }), /429/);
+  assert.equal(calls, 1);
 });

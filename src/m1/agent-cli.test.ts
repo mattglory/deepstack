@@ -13,6 +13,8 @@ import { Cl, PostConditionMode, type PostCondition } from "@stacks/transactions"
 import { show, walletLines, XYK_POOL, SBTC } from "./post-conditions.testkit.js";
 import { minusSlippage } from "./quotes.js";
 import { readFileSync, writeFileSync, rmSync } from "node:fs";
+import { savePending } from "./dlmm-pending-state.js";
+import { saveOwnerHolds } from "./owner-claims.js";
 
 beforeEach(() => resetHarness());
 // The fake global fetch throws on anything but the tx-status poll; also fail loudly here in
@@ -439,4 +441,114 @@ test("risk-state files that need a human (unreadable / unrelated wallet / corrup
   await runAgent(LIVE);
   assert.deepEqual(rec.health, ["ok"]);
   assert.equal(onlyTick().alert, undefined);
+});
+
+test("reservation stage 2: enforced by default; with no claims the XYK sizes exactly as before", async () => {
+  resetHarness(baseWorld());
+  await runAgent(LIVE);
+  const e = rec.journal.find((j) => j.type === "reservation");
+  assert.ok(e, "a reservation record each cycle");
+  assert.equal(e.mode, "enforce-xyk");
+  assert.deepEqual(e.claims, [], "no pending re-add: no claims");
+  assert.equal(e.differs, false, "with no claims the XYK's share is exactly what it used before");
+  assert.deepEqual(e.problems, []);
+  assert.equal(e.alert, undefined);
+  assert.deepEqual(rec.health, ["ok"]);
+  // ...and it still trades when out of band (the share is the whole tradable inventory).
+  resetHarness(outOfBandWorld());
+  await runAgent(LIVE);
+  assert.equal(rec.broadcasts.length, 1, "out of band with no claims: the XYK rebalances as before");
+});
+
+test("reservation: RESERVATION_MODE=shadow only logs", async () => {
+  resetHarness(baseWorld());
+  process.env.RESERVATION_MODE = "shadow";
+  await runAgent(LIVE);
+  assert.equal(rec.journal.find((j) => j.type === "reservation")?.mode, "shadow");
+});
+
+test("reservation: an over-claim with no transaction of ours to explain it alerts, and nothing trades", async () => {
+  // A pending re-add claiming 10x the sBTC in the wallet: an external transfer or a bug.
+  resetHarness(outOfBandWorld());
+  savePending({ pair: "sbtc-usdcx", xBase: world.xBase * 10n, yBase: 0n, before: { x: 0, y: 0 }, t: "2026-11-24T00:00:00Z", abortedSwaps: 0 }, statePath("DLMM_PENDING_STATE_PATH"));
+  await runAgent(LIVE);
+  const e = rec.journal.find((j) => j.type === "reservation")!;
+  assert.match((e.problems as string[])[0], /over-claim .*no venue may spend it/);
+  assert.equal(e.alert, "reservation");
+  assert.deepEqual(rec.health, ["fail"]);
+  assert.equal(rec.broadcasts.length, 0);
+});
+
+test("owner claim: a hold on the XYK's tokens stops it trading them (the 2026-11-24 wind-down case)", async () => {
+  // Out of band, the XYK would rebalance (see the stage 2 test). Hold all of its tradable STX and sBTC.
+  resetHarness(outOfBandWorld());
+  const sbtcKey = "SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-token::sbtc-token";
+  saveOwnerHolds([
+    { id: "h1", t: "2026-11-24T08:37:00Z", asset: sbtcKey, amount: world.xBase.toString(), note: "DLMM wind-down" },
+    { id: "h2", t: "2026-11-24T08:37:00Z", asset: "STX", amount: (world.nativeStxMicro - 50_000_000n > 0n ? world.nativeStxMicro - 50_000_000n : 0n).toString() },
+  ], statePath("OWNER_HOLDS_PATH"));
+  await runAgent(LIVE);
+  const e = rec.journal.find((j) => j.type === "reservation")!;
+  assert.equal((e.claims as { venue: string }[]).filter((c) => c.venue === "owner").length >= 1, true);
+  assert.deepEqual(e.problems, []);
+  assert.equal(rec.broadcasts.length, 0, "the XYK may not trade the owner's tokens");
+});
+
+test("owner claim: an unallocated recorded deposit is the owner's; an allocated one is not", async () => {
+  resetHarness(outOfBandWorld());
+  const dep = (allocated?: string) => [{ t: "2026-10-27T08:47:21.000Z", txid: "0xdep", stx: 1_000_000, note: "owner deposit", ...(allocated ? { allocated } : {}) }];
+  writeFileSync(statePath("CAPITAL_FLOWS_PATH"), JSON.stringify(dep()));
+  await runAgent(LIVE);
+  let e = rec.journal.find((j) => j.type === "reservation")!;
+  assert.match((e.problems as string[]).join(" "), /over-claim on STX/, "1M STX claimed, far more than the wallet: nothing trades STX");
+  resetHarness(outOfBandWorld());
+  writeFileSync(statePath("CAPITAL_FLOWS_PATH"), JSON.stringify(dep("dlmm")));
+  await runAgent(LIVE);
+  e = rec.journal.find((j) => j.type === "reservation")!;
+  assert.deepEqual(e.problems, [], "allocated to the DLMM: not an owner claim");
+});
+
+// read-consistency.ts: a balance can only fall through a transaction this wallet signed.
+const readCheckWorld = () => ({ ...baseWorld(), accountNonce: 7n });
+const outOfBandWithLessSbtc = (w: typeof world) => {
+  w.yBase = 1_050_000_000n; w.nativeStxMicro = 1_050_000_000n; // a rise (allowed) that puts it out of band
+  w.xBase = 99_000n; // 0.00001 sBTC fewer than cycle 1
+};
+
+test("read check: a balance that fell with an unchanged nonce blocks trading, journals why and pings fail", async () => {
+  resetHarness(readCheckWorld()); // cycle 1 in band: holds and becomes the trusted read
+  world.onCycle = (n, w) => { if (n === 1) outOfBandWithLessSbtc(w); };
+  await runAgent([...LIVE, "--interval", "60"], { cycles: 2 });
+  noBroadcast();
+  const [t1, t2] = tickEntries();
+  assert.equal(t1.safe, true);
+  assert.equal(t2.safe, false);
+  assert.match((t2.haltReasons as string[]).join(";"), /wallet read inconsistent: balance fell with no transaction from this wallet \(nonce unchanged at 7\): sBTC 100000 → 99000/);
+  assert.equal(rec.journal.filter((j) => j.type === "read-inconsistent").length, 1);
+  assert.deepEqual(rec.health, ["ok", "fail"]);
+});
+
+test("read check: the same fall after the nonce advanced is explained, and the agent trades", async () => {
+  resetHarness(readCheckWorld());
+  world.onCycle = (n, w) => { if (n === 1) { outOfBandWithLessSbtc(w); w.accountNonce = 8n; } };
+  await runAgent([...LIVE, "--interval", "60"], { cycles: 2 });
+  assert.equal(rec.journal.filter((j) => j.type === "read-inconsistent").length, 0);
+  assert.equal(tickEntries()[1].safe, true);
+  assert.equal(rec.broadcasts.length, 1);
+});
+
+test("read check: a nonce that went backwards blocks trading", async () => {
+  resetHarness(readCheckWorld());
+  world.onCycle = (n, w) => { if (n === 1) { w.yBase = 1_050_000_000n; w.nativeStxMicro = 1_050_000_000n; w.accountNonce = 6n; } };
+  await runAgent([...LIVE, "--interval", "60"], { cycles: 2 });
+  noBroadcast();
+  assert.match((tickEntries()[1].haltReasons as string[]).join(";"), /account nonce went backwards \(7 → 6\)/);
+});
+
+test("read check: off when reads are not pinned to a block (no nonce read at all)", async () => {
+  resetHarness(baseWorld()); // accountNonce unset: currentChainTip() is undefined
+  world.onCycle = (n, w) => { if (n === 1) outOfBandWithLessSbtc(w); };
+  await runAgent([...LIVE, "--interval", "60"], { cycles: 2 });
+  assert.equal(rec.journal.filter((j) => j.type === "read-inconsistent").length, 0);
+  assert.equal(rec.broadcasts.length, 1);
 });

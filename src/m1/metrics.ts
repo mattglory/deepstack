@@ -18,7 +18,11 @@ export const METRICS_PATH = process.env.METRICS_PATH ?? "dashboard/metrics.json"
 // agent (the only writer of metrics.json) and a recording can never overwrite each other's
 // whole-file write (review of #20, 2026-10-23). journal/ survives deploys. The agent copies the
 // list into metrics.json on each sample so the dashboard keeps reading one file.
-export const CAPITAL_FLOWS_PATH = process.env.CAPITAL_FLOWS_PATH ?? "journal/capital-flows.json";
+// Read lazily by owner-claims.ts (its tests set the env after import), so the default lives in one place.
+export function capitalFlowsPath(): string {
+  return process.env.CAPITAL_FLOWS_PATH ?? "journal/capital-flows.json";
+}
+export const CAPITAL_FLOWS_PATH = capitalFlowsPath();
 // Agent wallet changes (key rotation), written only by rotate-key-cli. A recorded migration lets
 // the history continue on the new address instead of starting a fresh file; an unrecorded wallet
 // change still starts fresh, since that is a different agent.
@@ -70,6 +74,8 @@ export interface MetricsSample {
   dlmmFeesUsdcx?: number; // fees the DLMM position has earned since its deposit, from chain data (dlmm-fees.ts)
   // Extra DLMM pairs (dlmm-pairs.ts), keyed by pair. The primary pair keeps the fields above.
   dlmmPairs?: Record<string, DlmmPairSample>;
+  dlmmPendingX?: number; // a pending DLMM re-add's withdrawn x (human units), loose in the wallet until re-added
+  dlmmPendingY?: number; // and its y (USDCx)
   portfolioY: number; // total portfolio value in y
   safe: boolean; // safety gate outcome this cycle
   // Pool reserves at sample time (human units, optional — added 2026-07-19). k = x·y
@@ -99,7 +105,14 @@ export interface DlmmPairState {
   fees?: { y: number; valueY?: number; since: string; t: string };
 }
 
-export interface CapitalFlow { t: string; txid: string; stx: number; note?: string }
+// allocated: the venue an owner deposit was given to by an attended command (m1:flow -- allocate).
+// An unallocated deposit is an "owner" reservation claim: no venue trades it (owner-claims.ts).
+// `stx` is signed (negative = withdrawal) and in STX, so every STX-unit consumer (dashboard HODL,
+// STX drawdown) keeps working. A non-STX flow (e.g. a USDCx withdrawal) also carries its asset, its
+// base-unit amount and its USD value at the time; `stx` is then its STX equivalent at that time, and
+// the USD drawdown uses the fixed `usd` instead (withdrawnUsd), so an STX price move after the
+// withdrawal can't distort it.
+export interface CapitalFlow { t: string; txid: string; stx: number; note?: string; allocated?: string; asset?: string; amount?: string; usd?: number }
 // The same capital moved from one agent address to another. The transfers are not capital flows:
 // nothing entered or left the operation, it changed address.
 export interface WalletMigration { t: string; from: string; to: string; txids: string[]; note?: string }
@@ -162,6 +175,9 @@ export interface MetricsFile {
   // Latest on-chain fee figure for the current DLMM position (dlmm-fees.ts), with its deposit time.
   dlmmFees?: { usdcx: number; since: string; t: string };
   dlmmPairs?: Record<string, DlmmPairState>;
+  // One sample per UTC day for days that have left the rolling `samples` window, so the
+  // dashboard's capital history is never limited to the last MAX_SAMPLES cycles.
+  dailyHistory?: MetricsSample[];
   updated: string;
   deployedCommit?: string; // short git hash running when `updated` was written
 }
@@ -262,12 +278,28 @@ export function currentDrawdown(portfolioYNow: number, nowT = new Date().toISOSt
 }
 
 /** Net STX withdrawn (withdrawals minus deposits) in the window (afterT, upToT]. null = open end. */
-export function withdrawnStx(flows: CapitalFlow[], afterT: string | null, upToT: string | null): number {
+export function withdrawnStx(flows: CapitalFlow[], afterT: string | null, upToT: string | null, opts: { stxOnly?: boolean } = {}): number {
   const a = afterT === null ? -Infinity : Date.parse(afterT);
   const b = upToT === null ? Infinity : Date.parse(upToT);
   return flows.reduce((sum, f) => {
     const t = Date.parse(f.t);
+    if (opts.stxOnly && isFixedUsdFlow(f)) return sum;
     return t > a && t <= b ? sum - f.stx : sum;
+  }, 0);
+}
+
+/** A non-STX flow valued in USD when it happened (see CapitalFlow). */
+export function isFixedUsdFlow(f: CapitalFlow): boolean {
+  return !!f.asset && f.asset !== "stx" && typeof f.usd === "number" && Number.isFinite(f.usd);
+}
+
+/** Net USD withdrawn by non-STX flows in (afterT, upToT]: positive for withdrawals. */
+export function withdrawnUsd(flows: CapitalFlow[], afterT: string | null, upToT: string | null): number {
+  const a = afterT === null ? -Infinity : Date.parse(afterT);
+  const b = upToT === null ? Infinity : Date.parse(upToT);
+  return flows.reduce((sum, f) => {
+    const t = Date.parse(f.t);
+    return isFixedUsdFlow(f) && t > a && t <= b ? sum - f.usd! : sum;
   }, 0);
 }
 
@@ -286,6 +318,20 @@ export function loadCapitalFlows(): CapitalFlow[] {
   const byTx = new Map<string, CapitalFlow>();
   for (const f of [...(loadOrNull()?.capitalFlows ?? []), ...readFlowsFile()]) byTx.set(f.txid, f);
   return [...byTx.values()].sort((x, y) => Date.parse(x.t) - Date.parse(y.t));
+}
+
+/** Marks a recorded deposit as allocated to a venue (attended). Writes the flows file atomically. */
+export function allocateCapitalFlow(txid: string, venue: string): "allocated" | "not-found" | "not-a-deposit" {
+  const flows = loadCapitalFlows();
+  const f = flows.find((x) => x.txid === txid);
+  if (!f) return "not-found";
+  if (!(f.stx > 0)) return "not-a-deposit";
+  f.allocated = venue;
+  mkdirSync(dirname(CAPITAL_FLOWS_PATH), { recursive: true });
+  const tmp = `${CAPITAL_FLOWS_PATH}.tmp-${process.pid}`;
+  writeFileSync(tmp, JSON.stringify(flows, null, 2));
+  renameSync(tmp, CAPITAL_FLOWS_PATH);
+  return "allocated";
 }
 
 /** Records a flow once (deduplicated by txid), keeping the list in time order. */
@@ -329,6 +375,20 @@ export function addWalletMigration(mg: WalletMigration): "added" | "exists" {
 /** True when a recorded migration moved the agent from `from` to `to`. */
 export function isRecordedMigration(migrations: WalletMigration[], from: string, to: string): boolean {
   return migrations.some((x) => x.from === from && x.to === to);
+}
+
+/**
+ * Keep the day's last sample for each UTC day in `dropped`, merged into `daily` (one entry per
+ * day, sorted). Pure. Used when samples leave the rolling window, so long-run history survives.
+ */
+export function mergeDaily(daily: MetricsSample[], dropped: MetricsSample[]): MetricsSample[] {
+  const byDay = new Map(daily.map((s) => [s.t.slice(0, 10), s] as const));
+  for (const s of dropped) {
+    const day = s.t.slice(0, 10);
+    const prev = byDay.get(day);
+    if (!prev || Date.parse(s.t) >= Date.parse(prev.t)) byDay.set(day, s);
+  }
+  return [...byDay.keys()].sort().map((d) => byDay.get(d)!);
 }
 
 export function recordSample(
@@ -389,7 +449,10 @@ export function recordSample(
       m.dlmmBasis = { xQty: s.dlmmValueY! / 2 / s.mid, yQty: (s.dlmmValueY! / 2) * s.stxUsd!, t: s.t };
     }
     m.samples.push(s);
-    if (m.samples.length > MAX_SAMPLES) m.samples = m.samples.slice(-MAX_SAMPLES);
+    if (m.samples.length > MAX_SAMPLES) {
+      m.dailyHistory = mergeDaily(m.dailyHistory ?? [], m.samples.slice(0, m.samples.length - MAX_SAMPLES));
+      m.samples = m.samples.slice(-MAX_SAMPLES);
+    }
     // Carry the owner-flow list (its own file) into metrics.json for the dashboard.
     const flows = loadCapitalFlows();
     if (flows.length) m.capitalFlows = flows;

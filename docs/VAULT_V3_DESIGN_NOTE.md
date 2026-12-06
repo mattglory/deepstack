@@ -1,6 +1,7 @@
 # Vault v3: the vault owns the position (design note, draft)
 
-Status: DRAFT for discussion, 2026-10-19; research update 2026-11-05 (sections 2, 6 and 9).
+Status: DRAFT for discussion, 2026-10-19; research update 2026-11-05 (sections 2, 6 and 9);
+proposed additions 2026-12-02 (section 11).
 Nothing here is built. v3 is the step required before any outside deposit. Agreed 2026-11-05:
 v2 stays a testnet reference and is not deployed to mainnet (section 8); decisions in section 10.
 
@@ -177,3 +178,38 @@ The fee does not use this price (section 3).
 4. Zest for idle reserve: **agreed 2026-11-05**: a later version, to keep the first audited
    version small.
 5. v2: **agreed 2026-11-05**: not deployed to mainnet (section 8).
+6. Proposed 2026-12-02, not yet agreed: the additions in section 11.
+
+## 11. Proposed additions (2026-12-02, for the founders, not yet agreed)
+
+These come from reviewing how other curated liquidity vaults present themselves to
+depositors, and from integration faults found while testing against an external venue.
+
+1. **Return reporting rule.** The vault page and any public figure show, for a stated period:
+   (a) the return against simply holding the deposited tokens, and (b) the return in USD,
+   both net of the fee and of impermanent loss, never annualised from less than 30 days and
+   never compounded. Incentives, if any, are a separate line and never folded into the
+   headline return. Reason: a one-month figure compounded to a year turns a 3% month into
+   about 42%, and a figure that omits the loss from holding the volatile token flatters a
+   vault. Incentive programmes are also time-limited, so v3's case must hold without them.
+2. **The disclosure states plainly:** the exact fee, the single pool and the fact that funds
+   never go anywhere else, who runs the keeper and what it can and cannot do (section 4), how
+   returns are calculated (item 1), the Bitflow dependencies (section 7) and the audit status.
+   These are the points depositors most often cannot find in comparable products.
+3. **Balance reconciliation in the keeper.** Before every rebalance, the keeper compares its
+   own view of the vault's balances and bins with what the chain reports and refuses to act on
+   any difference above a small tolerance. Reason: integrations fail quietly. Testing against
+   an external venue on 2026-12-02 found a client library scaling a token with the wrong
+   number of decimals and order-status codes read wrongly, neither of which raised an error.
+   DeepStack had the same class of fault in August (a silent read failure, fixed in 860ae66).
+4. **A strategy that does not depend on frequent rebalancing.** An internal backtest of the
+   sBTC/USDCx position (2026-11-12, two years of 4-hour BTC prices; the script is not yet in
+   this repo) found that recentering on every range exit lost heavily, mostly by locking in
+   impermanent loss on each exit, and a re-run found that never recentering beat every width
+   tested. The bounded `rebalance` (section 4) should be used rarely, and the cooldown and
+   daily cap set with that result in mind. The backtest script should be committed before this
+   item is relied on.
+
+Not proposed: batched deposit and withdrawal epochs. Some vaults settle requests in batches
+because their shares are priced from positions the operator moves. v3 withdraws in kind and
+needs no price (section 3), so there is nothing to front-run on exit.

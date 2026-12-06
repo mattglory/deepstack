@@ -12,11 +12,11 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "@stacks/clarinet-sdk": "^3.25.0",
-    "@stacks/transactions": "^7.2.0",
-    "@types/node": "^26.6.6",
+    "@stacks/clarinet-sdk": "^4.1.0",
+    "@stacks/transactions": "^7.8.0",
+    "@types/node": "^26.6.11",
     "chokidar-cli": "^3.0.0",
     "vitest": "^4.1.8",
-    "vitest-environment-clarinet": "^3.0.0"
+    "vitest-environment-clarinet": "^4.0.0"
   }
 }

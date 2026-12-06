@@ -57,6 +57,11 @@ post-exploit re-audit, **ALEX2** maturing + opening, HODLMM exposing third-party
 or a new clean perp/orderbook venue. Order-book MM on Stacks is **relationship-gated**
 (whitelisting/partnership), so treat it as BD + monitoring, not an immediate build.
 
+> **Update (2026-12):** the "first-party Keepers only" limit applies to HODLMM's Keepers
+> strategy layer, not to its pools. DeepStack has held a direct concentrated-liquidity
+> position in the HODLMM sBTC/USDCx pool since August 2026 (see README). Order-book quoting
+> itself remains blocked as described above.
+
 ## The order-book quoting module (DeepStack's actual edge — venue-gated)
 
 Built once a safe, open venue exists (currently none — see above). Applies to **Velar
