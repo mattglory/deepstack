@@ -268,6 +268,9 @@ Rules:
 - It broadcasts only with `DLMM_LIVE=1` **and** `DLMM_EXTRA_LIVE=1`, through the same gates as the primary
   (live flags, safety, circuit, its own fail streak and `--max-trades`).
 - The agent never **opens** an extra pair's position; it only recenters one that exists. Opening is attended.
+- The pairs share one wallet. While **any** pair's re-add is pending, the XYK step holds, and every
+  other pair holds its recenter/open too — the withdrawn tokens sit loose in the one balance
+  (fail-closed: an unreadable pending file holds as well).
 - Key rotation refuses while any DLMM position is open (all pairs) and lists every pending re-add.
 
 Opening one, attended (agent paused with `touch KILL`):
