@@ -44,6 +44,7 @@ const ENV_KEYS_CLEARED = [
   "ALLOCATION_MODE", "EXPERIMENT_BAND_MODE", "MIN_TRADE_VALUE_Y", "STX_FEE_RESERVE", "EXEC_MIN_EDGE_BPS",
   "EXEC_MAX_DEFER", "MAX_CONSECUTIVE_FAILURES", "DLMM_FAIL_STREAK_LIMIT", "FLASH_FAIL_STREAK_LIMIT",
   "DLMM_HALF_WIDTH", "DLMM_TARGET_USD", "DLMM_PIN_HALF_WIDTH", "MAX_POOL_SHARE_BPS", "CYCLE_TIMEOUT_MS",
+  "RESERVATION_MODE",
 ];
 const ENV_BASE: Record<string, string> = {
   APP_DIR: join(TMP, "app"),
@@ -57,6 +58,13 @@ const ENV_BASE: Record<string, string> = {
   DRAWDOWN_BASELINE_PATH: join(TMP, "drawdown-baseline.json"),
   EXPERIMENT_STATE_PATH: join(TMP, "experiment.json"),
   DLMM_DEPOSIT_PATH: join(TMP, "dlmm-deposit.json"),
+  // The trend observe step reads public price APIs once a day; the cycle tests cover trading, and
+  // trend.test.ts / trend-io.test.ts cover the mode. Off here, with its files in TMP regardless.
+  TREND_MODE: "off",
+  TREND_CLOSES_PATH: join(TMP, "trend-closes.json"),
+  TREND_STATE_PATH: join(TMP, "trend-state.json"),
+  DLMM_PENDING_STATE_PATH: join(TMP, "dlmm-pending-readd.json"),
+  OWNER_HOLDS_PATH: join(TMP, "owner-holds.json"),
   STACKS_API: "https://rpc.invalid",
   STACKS_API_FALLBACKS: "",
 };
@@ -125,6 +133,8 @@ export interface World {
   hang?: Promise<void>;
   /** REAL-RPC mode: the fake network every fetch is routed to. */
   net?: (url: string, init?: RequestInit) => Promise<Response>;
+  /** When set, reads behave as pinned to a block and the account nonce reads as this (read-consistency.ts). */
+  accountNonce?: bigint;
 }
 
 export const MID = 100_000;
@@ -199,6 +209,12 @@ if (!REAL_RPC) {
       endpoints: () => ["https://rpc.invalid"],
       redactEndpoint: (s: string) => s,
       broadcastSigned: async (tx: unknown) => fakeBroadcast({ transaction: tx }),
+      // One pinned block per snapshot (R105-1). The fake network has a single height, so the pin is
+      // a constant. currentChainTip is undefined unless the world sets accountNonce (read-check tests);
+      // the wallet reads are mocked either way.
+      atChainTip: async <T>(fn: (tip: { hash: string; height: number }) => Promise<T>) => fn({ hash: "0".repeat(64), height: 1 }),
+      currentChainTip: () => (world.accountNonce === undefined ? undefined : "0".repeat(64)),
+      withTipParam: (url: string) => url,
     },
   });
 }
@@ -210,6 +226,17 @@ const fakeFetch = (async (input: unknown, init?: RequestInit) => {
   throw new Error(`network disabled in agent-cli harness: ${url}`);
 }) as typeof fetch;
 globalThis.fetch = fakeFetch;
+
+const realTipBalances = await import("./tip-balances.js");
+if (!REAL_RPC) mock.module("./tip-balances.js", {
+  namedExports: {
+    ...realTipBalances,
+    nodeAccountNonce: async () => {
+      if (world.accountNonce === undefined) throw new Error("no pinned tip in this world");
+      return world.accountNonce;
+    },
+  },
+});
 
 mock.module("./wallet.js", {
   namedExports: {
@@ -378,6 +405,7 @@ export async function loadAgent(): Promise<{ main: () => Promise<void> }> {
 export const STATE_FILES = [
   "DLMM_FAILSTREAK_STATE_PATH", "FLASH_FAILSTREAK_STATE_PATH", "EXPERIMENT_STATE_PATH",
   "XYK_TRADES_STATE_PATH", "DRAWDOWN_BASELINE_PATH", "CAPITAL_FLOWS_PATH", "WALLET_MIGRATIONS_PATH",
+  "DLMM_PENDING_STATE_PATH", "OWNER_HOLDS_PATH",
 ] as const;
 export const statePath = (k: (typeof STATE_FILES)[number]): string => ENV_BASE[k];
 

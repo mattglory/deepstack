@@ -11,14 +11,14 @@ markets on Stacks. It runs a full-range position on Bitflow's sBTC/STX pool and 
 concentrated position on Bitflow HODLMM's sBTC/USDCx pool, rebalancing and recentering on
 its own, and it refuses to trade whenever something looks wrong.
 
-Every number it reports can be checked on-chain. Nothing here is a promise of yield.
+Every number it reports can be checked on-chain ([what backs each claim](docs/CLAIMS.md)). Nothing here is a promise of yield.
 
 | | |
 |---|---|
 | **Agent wallet** | [`SP33TPST13VDWXV25YS08PDYJ383597BJJYHP4YV4`](https://explorer.hiro.so/address/SP33TPST13VDWXV25YS08PDYJ383597BJJYHP4YV4?chain=mainnet) |
 | **Previous agent wallet** | [`SP23PF43T06AH0BA2XD7XYKH16GECH242S238WK60`](https://explorer.hiro.so/address/SP23PF43T06AH0BA2XD7XYKH16GECH242S238WK60?chain=mainnet), used until the key rotation on 11 Nov 2026 (pilot history lives here) |
 | **Live dashboard** | [dashboard-two-alpha-t9c0vbn07m.vercel.app](https://dashboard-two-alpha-t9c0vbn07m.vercel.app) |
-| **Venues** | Bitflow sBTC/STX (XYK) · Bitflow HODLMM sBTC/USDCx (DLMM, 10 bps bins) |
+| **Venues** | Bitflow sBTC/STX (XYK) · Bitflow HODLMM sBTC/USDCx (DLMM, 10 bps bins; no position open since 24 Nov 2026) |
 | **Running since** | July 2026 on mainnet, 30-day public pilot closed 27 Sep 2026 |
 
 ---
@@ -52,8 +52,8 @@ on, anything outside these limits:
 | Fresh minimum-output guards | Fills worse than a tolerance read from the chain at send time |
 | Size caps and pool-share caps | Oversized trades and positions too large for a pool's depth |
 | Drawdown halt | Continued trading after a loss beyond the session limit (owner flows excluded) |
-| Kill switch | Everything, instantly: one file on the host pauses the agent |
-| Failure streak stop | Repeated failed broadcasts: the venue is switched off until a human resets it |
+| Kill switch | All trading: one file on the host pauses the agent. It is checked at the start of every 30-minute cycle and again right before every broadcast, so it stops the next transaction, not one already sent |
+| Failure streak stop | Repeated failed broadcasts on the DLMM and flash paths: that venue is switched off until a human resets it. For the whole agent, 5 failed cycles in a row freeze new trading until a cycle succeeds |
 
 Details, with code references and on-chain evidence: [docs/SAFETY_CONTROLS.md](docs/SAFETY_CONTROLS.md).
 

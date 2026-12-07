@@ -22,11 +22,11 @@ tick is journaled; heartbeat + mid + inventory samples publish to a public dashb
 | Signing/broadcast: add, remove, swap, rebalance | [src/m1/actions.ts](../src/m1/actions.ts) | `buildSwapYForX / buildSwapXForY / buildAddLiquidity / buildWithdrawLiquidity`, generic `sendCapPC()` (native STX vs SIP-010) |
 | Safety controls | [src/m1/safety.ts](../src/m1/safety.ts), [docs/SAFETY_CONTROLS.md](SAFETY_CONTROLS.md) | Allow-mode + input-cap PCs, fresh min-output, slippage, hard size caps, oracle-sanity divergence halt, kill-switch, drawdown halt — all fail-closed |
 | Deterministic decision core | [src/m1/agent.ts](../src/m1/agent.ts) | pure `decide()` / `decideLp()`; unit-tested |
-| Autonomous agent loop | [src/m1/agent-cli.ts](../src/m1/agent-cli.ts) | observe by default; live behind `--live --yes-mainnet`; self-confirms via `waitForTx`, `--max-trades` per run |
+| Autonomous agent loop | [src/m1/agent-cli.ts](../src/m1/agent-cli.ts) | observe by default; live behind `--live --yes-mainnet`; self-confirms via `waitForTx`; `--max-trades` caps successful XYK trades over the agent's lifetime (persisted in `journal/xyk-trades.json`) |
 | AI tuning layer (off hot path) | [src/m1/ai/](../src/m1/ai/) | OpenRouter regime classifier → params, every value clamped; falls back to defaults without a key; hard caps never AI-set |
 | Public dashboard | [dashboard/index.html](../dashboard/index.html) | single-file, reads live Hiro API + `metrics.json`; portfolio, volume, fees, allocation, LP, uptime, mid-history, IL-adjusted return |
 | Telemetry + audit trail | [src/m1/metrics.ts](../src/m1/metrics.ts), [src/m1/journal.ts](../src/m1/journal.ts) | `metrics.json` (heartbeat/mid/inventory) + per-tick JSONL journal + healthcheck dead-man's-switch |
-| Unit tests | [src/m1/agent.test.ts](../src/m1/agent.test.ts) | 15 tests over `decide`, `decideLp`, slippage, `assessSafety`; `npm test` |
+| Unit tests | [src/m1/agent.test.ts](../src/m1/agent.test.ts) | `decide`, `decideLp`, slippage, `assessSafety` (15 tests at M1; the full suite, `npm test`, has grown to several hundred since) |
 
 ## Safety model (the part that matters most)
 
@@ -78,7 +78,7 @@ The full tick is one line in `journal/2026-07-15.jsonl` linking decision → txi
 
 ```bash
 npm install
-npm test                       # 15/15 unit tests
+npm test                       # full unit suite, all passing
 npm run typecheck              # clean
 npm run m1:safety              # live oracle-sanity check, prints SAFE/HALT + reasons
 npm run m1:agent               # observe-only: prints the decision it WOULD make

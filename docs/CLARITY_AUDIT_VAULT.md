@@ -3,9 +3,19 @@
 **Date:** 2026-10-04 · **Method:** manual audit using the `clarity-audit` skill framework
 (aibtcdev/skills, static-analysis checklist + risk-color framework), the same methodology used
 for [`docs/CLARITY_AUDIT.md`](CLARITY_AUDIT.md) (the deployed flash-rebalance receiver).
-**Contracts:** `contracts/deepstack-vault.clar`, `contracts/deepstack-vault-token.clar` —
-**NOT YET DEPLOYED.** Proven on Clarinet's simnet only (60 tests passing, including a real
-mutation test on the donation-attack defense); a mainnet deploy is a separate, later decision.
+**Contracts:** `contracts/deepstack-vault.clar`, `contracts/deepstack-vault-token.clar`.
+
+> **Status (updated 2026-12).** This review was written on 2026-10-04, before deployment. Both
+> contracts were deployed to mainnet on 2026-10-05 and used only with DeepStack's own capital
+> (transactions in [VAULT_MAINNET_DEPLOY.md](VAULT_MAINNET_DEPLOY.md#record-what-ran-on-mainnet)).
+> An independent review on 2026-10-07 found design issues this document missed; deposits were
+> paused on 2026-10-08, the last withdrawal was claimed on 2026-10-10, and the vault holds no
+> STX. **v1 is wound down and deprecated.** This document is the developer's own design
+> review, not an independent audit: read its verdict below in that light, and see
+> [VAULT_DISCLOSURE.md](VAULT_DISCLOSURE.md) ("Independent review, October 2026").
+
+At the time of writing, proven on Clarinet's simnet only (60 tests passing, including a real
+mutation test on the donation-attack defense).
 
 This audit supplements, not replaces, the Clarinet test suite
 (`clarinet/tests/deepstack-vault.test.ts`, `clarinet/tests/deepstack-vault-token.test.ts`),
@@ -19,16 +29,19 @@ Two contracts implementing a single-strategy, single-admin, capped vault: deposi
 SIP-010 shares priced against an internally-tracked ledger (never raw on-chain balance), the
 admin periodically sweeps free capital to run DeepStack's existing off-chain DLMM strategy and
 returns it with a performance fee minted on realized gains above a high-water mark, and
-withdrawals go through a fixed delay with no code path that can ever pause or block them.
+withdrawals go through a fixed delay with no pause switch on them. A withdrawal *request* is
+still rejected whenever the vault lacks the free STX to cover it, for example while the admin
+has swept capital to the strategy, so in practice an exit depends on the admin returning
+capital (see VAULT_DISCLOSURE.md). Once accepted, a request can always be claimed.
 
-**Verdict: PASS, with one finding that is not a bug to fix but the central fact a depositor must
+**Verdict (developer self-review, 2026-10-04; see the status note above): PASS, with one finding that is not a bug to fix but the central fact a depositor must
 understand before using this contract.** Design is deliberately modeled on StackingDAO's
 (Arkadiko) audited vault with two departures found necessary during design (see
 [`reports/DeepStack AUM vault architecture.md`](../reports/DeepStack%20AUM%20vault%20architecture.md)):
 closing a donation-attack gap their own code and audit left open, and never implementing the
 withdrawal-blocking mechanism their own audit found Critical and had removed.
 
-**Risk level: LOW** for the code as written against its own stated design; **the irreducible
+**Risk level (self-assessed): LOW** for the code as written against its own stated design; **the irreducible
 risk is custodial, not a code defect** (Finding 1).
 
 | | |

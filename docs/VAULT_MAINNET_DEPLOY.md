@@ -9,6 +9,12 @@ undeploy); this is not a dry-run-able action past step 3.
 Clarinet's simnet (60/60 tests passing, `clarinet check` clean, CI green as of commit
 `4dd2d67`). Nothing below has been broadcast yet.
 
+> **Status (updated 2026-12): run, then wound down.** Both contracts were deployed on
+> 2026-10-05 and used only with DeepStack's own capital. After the independent review of
+> 2026-10-07, deposits were paused on 2026-10-08 and the remaining capital was withdrawn by
+> 2026-10-10. The vault holds no STX and v1 is deprecated. The full transaction record is in
+> [Record: what ran on mainnet](#record-what-ran-on-mainnet) at the end of this runbook.
+
 ## 0. Preconditions — confirmed, not assumed
 
 - Operator wallet `SP23PF43T06AH0BA2XD7XYKH16GECH242S238WK60` (the same wallet the pilot
@@ -144,3 +150,37 @@ and the shares burn.
 - **The timelock/withdrawal delays cannot be changed if they turn out wrong** — short of a
   full redeploy and fund migration. Step 4's verification exists specifically to catch a
   stale-deploy mismatch before any capital is at risk, not after.
+
+---
+
+## Record: what ran on mainnet
+
+Read from the chain (Hiro API, `SP23PF43T06AH0BA2XD7XYKH16GECH242S238WK60.deepstack-vault` and
+`.deepstack-vault-token`), 2026-12-01. Amounts are in STX. Every transaction was sent by the
+operator wallet; no third party ever deposited.
+
+| Time (UTC) | Call | Amount | Result | Txid |
+|---|---|---|---|---|
+| 2026-10-05 01:48 | deploy `deepstack-vault-token` | | success | `0xa722a00100b7288c3529c1575b2fa628e41450c9f8e2639cd3874caf8876fbd2` |
+| 2026-10-05 01:48 | deploy `deepstack-vault` | | success | `0xf39eba1b1fbbd08319aa47553a0653bfc524eb2039e935c6d5a6b69961b27f7c` |
+| 2026-10-05 01:48 | token `set-vault-contract` | | success | `0x852efa41257bdcb13935f27ed3169c6da212756d09734f4571519fa0c42bdd58` |
+| 2026-10-05 01:48 | `deposit` | 100 | success | `0xe7eacba47152e8636e83def9add31348f049aa88487a93da6e13f7d24c87164a` |
+| 2026-10-05 09:14 | `sweep-to-strategy` | 70 | success | `0x793832a6dda97174322b2a9c488c91f44951dbe628ead8d174cc6ab1ea0d1440` |
+| 2026-10-05 09:58 | `return-from-strategy` | 70 | success | `0x1f0c6d7ce2d11ef1600065f7086da46c1f47ebca2d6bf4965ceb8e6c0b4442c7` |
+| 2026-10-05 09:58 | `request-withdrawal` (shares) | 10 | success | `0x39cdc3eda45251c4c05acd45b1d903eef8480cd3587e9aa45ad745fbe1e41239` |
+| 2026-10-07 00:51 | `sweep-to-strategy` | 90 | success | `0xdf2afc11ecf0915acc6fe138f6244eeb7ffd1f8d75748c72ef8f4876d9368b99` |
+| 2026-10-07 09:20 | `claim-withdrawal` #0 | | success | `0x581eb576cf52ac47d18f8ad4a5883261a66b8b29dc316b0886c5bc8fe568ccfe` |
+| 2026-10-08 08:49 | `pause-deposits` | | success | `0xc3a8c435754c260cd663058779eb9d420236ee71af4e871ee9f9ebb909317f8d` |
+| 2026-10-08 19:27 | `return-from-strategy` | 90 | success | `0x67e67bac55f63d7a16a794e3111e6a7e43f5794e744a4a2903f943bfa8c2c601` |
+| 2026-10-08 19:27 | `request-withdrawal` (shares) | 90 | success | `0x988f06d313d6b99b4dc9a4aff06668dc623a09335fc821af4c57f5c75724ff52` |
+| 2026-10-08 19:45 | `claim-withdrawal` #1 | | aborted (by the contract) | `0x51645c4d0fccc0310e444fbaa1a6c5e570b968498740f4aa015ef7225bb37459` |
+| 2026-10-10 04:34 | `claim-withdrawal` #1 | | success | `0x9a1b1c0549e36e602d0a5c910b45cdd0562c0ed653f00be7535a57977039656b` |
+
+What this lifecycle did and did not show:
+- Deposit, sweep, return, delayed withdrawal and claim all worked on mainnet. The aborted
+  claim on 2026-10-08 was sent before the withdrawal delay had passed and was refused by the
+  contract (`err u111`, `ERR-NOT-YET-CLAIMABLE`), as designed; the same claim succeeded on 2026-10-10.
+- Both strategy tranches came back at exactly the amount swept, so the gain, fee and loss
+  paths (performance fee, high-water mark, a loss reducing share price) were never exercised
+  on mainnet.
+- `get-deposits-paused` returns `true` and the vault's STX balance is 0 as of 2026-12-01.

@@ -1,8 +1,8 @@
 # DeepStack ↔ FlashStack: flash-loan-powered rebalancing
 
-*How DeepStack routes inventory rebalancing through FlashStack flash loans — the
-mechanism behind the "DeepStack is a FlashStack customer" flywheel. Honest about
-current state vs the M2 deliverable.*
+*How DeepStack can route inventory rebalancing through FlashStack flash loans, and what
+has actually run. **Status (October 2026): the autonomous flash route is paused**; see
+"Routing decision, October 2026" below. The M2 flash-rebalance (2026-07-18) stands.*
 
 ## Current state (today)
 
@@ -17,8 +17,10 @@ much depth a given amount of capital can manage. FlashStack flash loans remove t
 the agent borrows atomically, rebalances, and repays **in one transaction** — so it can
 manage a larger position or rebalance without pre-holding idle capital. On every such
 rebalance, FlashStack earns its **0.05% fee**, which accrues to FlashStack LPs. That is
-the flywheel: **DeepStack volume → FlashStack fees → LP yield → deeper reserves → more
-DeepStack capacity.**
+the intended flywheel: **DeepStack volume → FlashStack fees → LP yield → deeper reserves →
+more DeepStack capacity.** It holds only with a receiver that repays from somewhere other
+than DeepStack's own STX, which the deployed receiver does not (see the October routing
+decision).
 
 Flash-loan rebalancing is most valuable **at scale** (managing large LP positions
 capital-efficiently), not for tiny pilot swaps — so it is introduced as a demonstrated
@@ -137,5 +139,7 @@ Do not re-enable the autonomous route with a receiver that repays from own inven
 - **At scale:** flash loans with a capacity-adding receiver (a cross-venue leg), which is what
   makes rebalancing genuinely capital-efficient and FlashStack fees genuine usage.
 
-This is the technical basis for "DeepStack is FlashStack's first production customer" —
-stated as a design + committed milestone, not as something every current rebalance does.
+The 2026-07-18 transaction shows the integration works on mainnet. It is not evidence of
+customer demand for FlashStack: the loans so far were funded by DeepStack's own STX and are
+activity, not usage (see the routing decision above). Present it as a working integration and
+a committed milestone, not as a production customer relationship.
