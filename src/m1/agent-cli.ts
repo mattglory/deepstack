@@ -3,9 +3,10 @@
 //
 // Each cycle: safety gate → (if LP enabled) move toward target LP allocation →
 // else rebalance free inventory toward the target x/y value split via swaps.
-// OBSERVE by default; LIVE requires --live AND --yes-mainnet, mainnet-only, caps,
-// fee headroom, and per-tx confirmation, capped at --max-trades successful XYK trades over the
-// agent's lifetime (persisted, journal/xyk-trades.json).
+// OBSERVE by default; LIVE requires --live AND --yes-mainnet, mainnet-only, caps and fee
+// headroom. There is no interactive per-transaction confirmation: each broadcast is followed
+// by waiting for it to confirm on chain (waitForTx) before the cycle goes on. Capped at
+// --max-trades successful XYK trades over the agent's lifetime (persisted, journal/xyk-trades.json).
 //
 //   npm run m1:agent
 //   PAIR=stx-aeusdc npm run m1:agent -- --interval 60
@@ -51,6 +52,8 @@ import { realizedVolDaily } from "./lvr.js";
 import { appendJournal, pingHealthcheck } from "./journal.js";
 import { publishMetrics, isPublishConfigured } from "./publish.js";
 import { withRpc, hiroFetch, atChainTip, currentChainTip } from "./rpc.js";
+import { nodeAccountNonce } from "./tip-balances.js";
+import { readInconsistency, type WalletRead } from "./read-consistency.js";
 import { rpcUsage, budgetStatus, rpcBudgetPerMin, rpcBudgetAlertPct } from "./rpc-budget.js";
 import { findArb } from "./arb.js";
 import { paperPnl, btcFundingRate8h } from "./hedged-paper.js";
@@ -129,6 +132,7 @@ interface Snapshot {
   market: MarketState;
   xykShare?: { x: bigint; y: bigint } | null; // the XYK's reservation share this cycle (reservationCycle)
   chainTipHeight?: number; // the block every chain read in this snapshot is pinned to (R105-1)
+  walletRead?: WalletRead; // nonce + raw balances at the pinned block, for read-consistency.ts
 }
 
 // Value of the DLMM position (if any) PLUS any free (non-DLMM-locked) balance of the pair's
@@ -161,6 +165,10 @@ interface Snapshot {
 let lastDlmmValueY = 0;
 let lastFreeUsdcxValueY = 0;
 let lastFreeUsdcxBase: bigint | null = null; // raw free USDCx, for the reservation shadow log
+// The last wallet read that passed read-consistency.ts. Not replaced by a read that fails the
+// check, so the next read is compared with the last trusted one. In memory only: the first
+// cycle after a restart has nothing to compare with.
+let lastWalletRead: WalletRead | null = null;
 let lastUsdPerStx = 0;
 let lazyInitDone = false;
 let emptyPositionStreak = 0; // consecutive empty position reads against a deposit record (dlmm-value-guard.ts)
@@ -315,6 +323,20 @@ async function readMarket(w: Wallet): Promise<Snapshot> {
     getExternalMid(),
     getStxBalance(w.address, w.network),
   ]);
+  // The account nonce at the same pinned block, for read-consistency.ts. Mainnet with a pinned tip
+  // only (elsewhere the balances come from the unpinned indexer). A failed nonce read skips the
+  // check this cycle; it never fails the snapshot.
+  let walletRead: WalletRead | undefined;
+  if (w.network === "mainnet" && currentChainTip()) {
+    try {
+      const nonce = await nodeAccountNonce(w.address);
+      const balances: Record<string, bigint> = { [cfg.x.symbol]: xBase, [cfg.y.symbol]: yBase, LP: lp };
+      if (!cfg.x.native && !cfg.y.native) balances["native STX"] = stx.microStx;
+      walletRead = { nonce, balances };
+    } catch (err) {
+      console.warn(`  [read-check] could not read the account nonce (${briefError((err as Error).message)}); skipping the read check this cycle`);
+    }
+  }
   const xH = Number(xBase) / 10 ** cfg.x.decimals;
   const yH = Number(yBase) / 10 ** cfg.y.decimals;
   let lpValueY = 0;
@@ -348,6 +370,7 @@ async function readMarket(w: Wallet): Promise<Snapshot> {
     yReserve: pool.yReserve,
     poolFeeBps: pool.feeBps,
     market: { midXinY: pool.midXinY, yFraction, drift: yFraction - 0.5, totalY: freeValueY },
+    ...(walletRead ? { walletRead } : {}),
   };
 }
 
@@ -861,6 +884,7 @@ export async function main() {
     // Same role as dlmmFailedThisTick, for the autonomous flash-rebalance path below.
     let flashFailedThisTick = false;
     let reservationAlertThisTick = false; // an unreadable claim file, or an over-claim not explained by our own last transaction
+    let readAlertThisTick = false; // a wallet read that fails read-consistency.ts
     // Every chain read in the snapshot at one block (rpc.ts atChainTip, review R105-1): on
     // 2026-11-21 reads from two heights valued the DLMM position as empty and the halt fired.
     const snap: Snapshot = await atChainTip(async (tip) => ({ ...(await readMarket(w)), chainTipHeight: tip.height }));
@@ -962,6 +986,19 @@ export async function main() {
     if (baselineProblem) {
       safety.safe = false;
       safety.reasons.push(`drawdown baseline unusable: ${baselineProblem} (delete the file to re-baseline)`);
+    }
+    // A balance can only fall through a transaction this wallet signed (read-consistency.ts). If it
+    // fell with no such transaction, the read is wrong: no XYK or DLMM write acts on it this cycle.
+    if (snap.walletRead) {
+      const readProblem = readInconsistency(lastWalletRead, snap.walletRead);
+      if (readProblem) {
+        safety.safe = false;
+        safety.reasons.push(`wallet read inconsistent: ${readProblem}`);
+        readAlertThisTick = true;
+        appendJournal({ t: new Date().toISOString(), type: "read-inconsistent", reason: readProblem, chainTipHeight: snap.chainTipHeight });
+      } else {
+        lastWalletRead = snap.walletRead;
+      }
     }
     try {
       const flashCtx = { live, circuitOk, failStreak: flashFailStreak, failStreakLimit: FLASH_FAIL_STREAK_LIMIT, attempts: flashAttempts, maxTrades: f.maxTrades };
@@ -1121,7 +1158,7 @@ export async function main() {
         appendJournal({ t: new Date().toISOString(), type: "rpc-budget", reason: rpcAlert, requests: rpc.requests, rateLimited: rpc.rateLimited });
       }
       ownTxLastCycle = ownTxThisCycle;
-      await pingHealthcheck(dlmmFailedThisTick || flashFailedThisTick || publishFailed || reservationAlertThisTick || riskStateProblems.length || rpcAlert ? "fail" : "ok");
+      await pingHealthcheck(dlmmFailedThisTick || flashFailedThisTick || publishFailed || reservationAlertThisTick || readAlertThisTick || riskStateProblems.length || rpcAlert ? "fail" : "ok");
     }
   };
 

@@ -133,6 +133,8 @@ export interface World {
   hang?: Promise<void>;
   /** REAL-RPC mode: the fake network every fetch is routed to. */
   net?: (url: string, init?: RequestInit) => Promise<Response>;
+  /** When set, reads behave as pinned to a block and the account nonce reads as this (read-consistency.ts). */
+  accountNonce?: bigint;
 }
 
 export const MID = 100_000;
@@ -208,9 +210,10 @@ if (!REAL_RPC) {
       redactEndpoint: (s: string) => s,
       broadcastSigned: async (tx: unknown) => fakeBroadcast({ transaction: tx }),
       // One pinned block per snapshot (R105-1). The fake network has a single height, so the pin is
-      // a constant; currentChainTip stays undefined so the mocked wallet reads are used as before.
+      // a constant. currentChainTip is undefined unless the world sets accountNonce (read-check tests);
+      // the wallet reads are mocked either way.
       atChainTip: async <T>(fn: (tip: { hash: string; height: number }) => Promise<T>) => fn({ hash: "0".repeat(64), height: 1 }),
-      currentChainTip: () => undefined,
+      currentChainTip: () => (world.accountNonce === undefined ? undefined : "0".repeat(64)),
       withTipParam: (url: string) => url,
     },
   });
@@ -228,6 +231,17 @@ const fakeFetch = (async (input: unknown, init?: RequestInit) => {
   return res;
 }) as typeof fetch;
 globalThis.fetch = fakeFetch;
+
+const realTipBalances = await import("./tip-balances.js");
+if (!REAL_RPC) mock.module("./tip-balances.js", {
+  namedExports: {
+    ...realTipBalances,
+    nodeAccountNonce: async () => {
+      if (world.accountNonce === undefined) throw new Error("no pinned tip in this world");
+      return world.accountNonce;
+    },
+  },
+});
 
 mock.module("./wallet.js", {
   namedExports: {

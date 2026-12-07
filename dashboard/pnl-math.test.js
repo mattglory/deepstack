@@ -157,20 +157,53 @@ test("withdrawals are added back before comparing with HODL", () => {
   assert.equal(ilAdjustedReturn({ pilotBaseline: m.pilotBaseline }, after), -76.5); // what it showed before
 });
 
-test("agentWallets: follows recorded rotations back from the current wallet only", async () => {
-  const { agentWallets } = await import("./pnl-math.js");
-  const A = "SP23PF43T06AH0BA2XD7XYKH16GECH242S238WK60";
-  const B = "SP3K8BC0PPEVCV7NZ6QSRWPQ2JE9E5B6N3PA0KBR9";
-  const C = "SP000000000000000000002Q6VF78";
-  assert.deepEqual(agentWallets(null, A), { current: A, all: [A], past: [] });
-  const m = { wallet: B, walletMigrations: [{ t: "2026-11-05T09:00:00Z", from: A, to: B, txids: [] }] };
-  assert.deepEqual(agentWallets(m, A).all, [B, A]);
-  assert.equal(agentWallets(m, A).past[0].until, "2026-11-05T09:00:00Z");
-  // An entry that doesn't lead to the current wallet adds nothing.
-  const stray = { wallet: B, walletMigrations: [{ t: "x", from: C, to: A }] };
-  assert.deepEqual(agentWallets(stray, A).all, [B]);
-  // Garbage in the telemetry falls back to the configured address.
-  assert.equal(agentWallets({ wallet: "<script>" }, A).current, A);
+test("knownWallets: the fixed agent set, current first, whatever the telemetry says", async () => {
+  const { knownWallets, AGENT_WALLETS } = await import("./pnl-math.js");
+  const w = knownWallets();
+  assert.equal(w.current, "SP33TPST13VDWXV25YS08PDYJ383597BJJYHP4YV4");
+  assert.deepEqual(w.all, ["SP33TPST13VDWXV25YS08PDYJ383597BJJYHP4YV4", "SP23PF43T06AH0BA2XD7XYKH16GECH242S238WK60"]);
+  assert.equal(w.past[0].until, "2026-11-11T13:37:02Z");
+  assert.equal(AGENT_WALLETS.current, w.current);
+});
+
+// Tampered telemetry (DSA-21): the gist is a writable mirror, so the page must not believe a copy
+// that names another wallet or claims a time in the future.
+test("pickTelemetry: a tampered gist (foreign wallet, future time) is rejected, never rendered", async () => {
+  const { pickTelemetry } = await import("./pnl-math.js");
+  const now = Date.parse("2026-12-01T20:00:00Z");
+  const good = { wallet: "SP33TPST13VDWXV25YS08PDYJ383597BJJYHP4YV4", updated: "2026-12-01T19:45:00Z", samples: [{ t: "2026-12-01T19:45:00Z" }] };
+  const old = { wallet: "SP23PF43T06AH0BA2XD7XYKH16GECH242S238WK60", updated: "2026-07-21T08:35:16Z", samples: [] }; // same-origin copy, a past agent wallet
+  const foreign = { ...good, wallet: "SP11ZVE416VBBTM9TE4J9633QXSN6J5KRJ9S2EK0K", updated: "2026-12-01T19:59:00Z" };
+  const future = { ...good, updated: "2099-01-01T00:00:00Z" };
+  const futureSample = { ...good, updated: "2026-12-01T19:59:00Z", samples: [{ t: "2030-01-01T00:00:00Z" }] };
+  const noWallet = { updated: "2026-12-01T19:59:00Z", samples: [] };
+
+  let r = pickTelemetry([old, foreign], now);
+  assert.equal(r.m, old, "the foreign copy is fresher but is not believed");
+  assert.match(r.rejected[0], /unknown wallet/);
+
+  r = pickTelemetry([old, good, future], now);
+  assert.equal(r.m, good, "a future update time can't win the freshness sort");
+  assert.match(r.rejected[0], /future/);
+
+  r = pickTelemetry([futureSample, noWallet, { updated: "garbage" }], now);
+  assert.equal(r.m, null);
+  assert.equal(r.rejected.length, 3);
+
+  assert.equal(pickTelemetry([old, good], now).m, good, "untampered: freshest known copy wins");
+  assert.equal(pickTelemetry([{ ...good, updated: "2026-12-01T20:05:00Z" }], now).m.updated, "2026-12-01T20:05:00Z", "small clock skew is allowed");
+});
+
+test("pilot archive: uptime equals docs/PILOT_RESULTS.md (97.3%, 1,401 of 1,440), window closed", async () => {
+  const { readFileSync } = await import("node:fs");
+  const a = JSON.parse(readFileSync(new URL("./pilot-2026-09.json", import.meta.url), "utf8"));
+  assert.equal(a.pilotStartedAt, "2026-08-28T20:59:43Z");
+  assert.equal(a.pilotEndedAt, "2026-09-27T20:59:00Z");
+  assert.ok(a.samples.every((s) => s.t >= a.pilotStartedAt && s.t <= a.pilotEndedAt));
+  const up = heartbeatUptime(a.samples, a.intervalSec, a.pilotStartedAt);
+  assert.deepEqual([up.beats, up.expected, up.pct.toFixed(1)], [1401, 1440, "97.3"]);
+  const results = readFileSync(new URL("../docs/PILOT_RESULTS.md", import.meta.url), "utf8");
+  assert.match(results, /\*\*97\.3%\*\* \(1,401 of 1,440 expected heartbeats\)/);
 });
 
 test("trackRecordEnd: ends at the first owner deposit after the anchor; withdrawals don't end it", async () => {

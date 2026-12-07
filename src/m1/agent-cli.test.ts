@@ -503,3 +503,48 @@ test("rpc budget: a quiet cycle under the default budget journals nothing and pi
   assert.equal(rec.journal.filter((j) => j.type === "rpc-budget").length, 0);
   assert.deepEqual(rec.health, ["ok"]);
 });
+
+// read-consistency.ts: a balance can only fall through a transaction this wallet signed.
+const readCheckWorld = () => ({ ...baseWorld(), accountNonce: 7n });
+const outOfBandWithLessSbtc = (w: typeof world) => {
+  w.yBase = 1_050_000_000n; w.nativeStxMicro = 1_050_000_000n; // a rise (allowed) that puts it out of band
+  w.xBase = 99_000n; // 0.00001 sBTC fewer than cycle 1
+};
+
+test("read check: a balance that fell with an unchanged nonce blocks trading, journals why and pings fail", async () => {
+  resetHarness(readCheckWorld()); // cycle 1 in band: holds and becomes the trusted read
+  world.onCycle = (n, w) => { if (n === 1) outOfBandWithLessSbtc(w); };
+  await runAgent([...LIVE, "--interval", "60"], { cycles: 2 });
+  noBroadcast();
+  const [t1, t2] = tickEntries();
+  assert.equal(t1.safe, true);
+  assert.equal(t2.safe, false);
+  assert.match((t2.haltReasons as string[]).join(";"), /wallet read inconsistent: balance fell with no transaction from this wallet \(nonce unchanged at 7\): sBTC 100000 → 99000/);
+  assert.equal(rec.journal.filter((j) => j.type === "read-inconsistent").length, 1);
+  assert.deepEqual(rec.health, ["ok", "fail"]);
+});
+
+test("read check: the same fall after the nonce advanced is explained, and the agent trades", async () => {
+  resetHarness(readCheckWorld());
+  world.onCycle = (n, w) => { if (n === 1) { outOfBandWithLessSbtc(w); w.accountNonce = 8n; } };
+  await runAgent([...LIVE, "--interval", "60"], { cycles: 2 });
+  assert.equal(rec.journal.filter((j) => j.type === "read-inconsistent").length, 0);
+  assert.equal(tickEntries()[1].safe, true);
+  assert.equal(rec.broadcasts.length, 1);
+});
+
+test("read check: a nonce that went backwards blocks trading", async () => {
+  resetHarness(readCheckWorld());
+  world.onCycle = (n, w) => { if (n === 1) { w.yBase = 1_050_000_000n; w.nativeStxMicro = 1_050_000_000n; w.accountNonce = 6n; } };
+  await runAgent([...LIVE, "--interval", "60"], { cycles: 2 });
+  noBroadcast();
+  assert.match((tickEntries()[1].haltReasons as string[]).join(";"), /account nonce went backwards \(7 → 6\)/);
+});
+
+test("read check: off when reads are not pinned to a block (no nonce read at all)", async () => {
+  resetHarness(baseWorld()); // accountNonce unset: currentChainTip() is undefined
+  world.onCycle = (n, w) => { if (n === 1) outOfBandWithLessSbtc(w); };
+  await runAgent([...LIVE, "--interval", "60"], { cycles: 2 });
+  assert.equal(rec.journal.filter((j) => j.type === "read-inconsistent").length, 0);
+  assert.equal(rec.broadcasts.length, 1);
+});

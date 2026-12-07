@@ -252,7 +252,7 @@ mode; live execution is gated behind explicit opt-in and hard caps.
 | Stage | Scope | Status |
 |---|---|---|
 | 1. Solo agent | One agent, one pool, AI-tuned, mainnet-validated | live |
-| 2. Multi-venue | More sBTC pairs; concentrated-liquidity (DLMM) adapter; cross-venue arbitrage; **Velar perps quoting (gated on venue re-audit)** | next |
+| 2. Multi-venue | Concentrated-liquidity (DLMM) adapter: **live since Aug 2026** (HODLMM sBTC/USDCx). Next: more sBTC pairs; cross-venue arbitrage; **Velar perps quoting (gated on venue re-audit)** | in progress |
 | 3. Vaults | Trust-minimised Clarity vaults; fee on AUM | the revenue model |
 | 4. Infrastructure | Open ALM tooling / white-label for Stacks protocols | the platform |
 
