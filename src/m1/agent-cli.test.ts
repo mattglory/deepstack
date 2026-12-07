@@ -484,6 +484,28 @@ test("owner claim: an unallocated recorded deposit is the owner's; an allocated 
   assert.deepEqual(e.problems, [], "allocated to the DLMM: not an owner claim");
 });
 
+// rpc-budget.ts (D2): the cycle's Stacks API spend is measured at the end of the cycle; over the
+// alert threshold it is journaled and the healthcheck pings fail. Attention, not a gate.
+test("rpc budget: usage over the alert threshold journals why and pings fail, without stopping the trade", async () => {
+  resetHarness(outOfBandWorld());
+  process.env.RPC_BUDGET_PER_MIN = "1"; // the cycle's own requests are already >= 80% of this
+  await runAgent(LIVE);
+  assert.equal(rec.broadcasts.length, 1, "the alert is attention, not a gate: the rebalance still broadcast");
+  const e = rec.journal.find((j) => j.type === "rpc-budget");
+  assert.ok(e, "rpc-budget alert journaled");
+  assert.match(String(e!.reason), /Stacks API requests in the last minute/);
+  assert.match(String(e!.reason), /80% of the 1\/min budget/);
+  assert.equal(typeof e!.requests, "number");
+  assert.deepEqual(rec.health, ["fail"]);
+});
+
+test("rpc budget: a quiet cycle under the default budget journals nothing and pings ok", async () => {
+  resetHarness(outOfBandWorld());
+  await runAgent(LIVE);
+  assert.equal(rec.journal.filter((j) => j.type === "rpc-budget").length, 0);
+  assert.deepEqual(rec.health, ["ok"]);
+});
+
 // read-consistency.ts: a balance can only fall through a transaction this wallet signed.
 const readCheckWorld = () => ({ ...baseWorld(), accountNonce: 7n });
 const outOfBandWithLessSbtc = (w: typeof world) => {

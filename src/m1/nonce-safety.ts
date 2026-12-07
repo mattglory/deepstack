@@ -11,6 +11,7 @@
 // detected_mempool_nonces (nonces this account currently has unconfirmed in the mempool).
 
 import { withRpc, hiroHeaders } from "./rpc.js";
+import { noteStacksApiRequest, noteStacksApiResponse } from "./rpc-budget.js";
 
 export interface NonceSafety {
   safe: boolean;
@@ -51,7 +52,9 @@ export function nonceSafetyFromResponse(j: NoncesResponse): NonceSafety {
 
 export async function checkNonceSafety(address: string): Promise<NonceSafety> {
   const j = await withRpc(async (baseUrl, signal) => {
+    noteStacksApiRequest(); // raw fetch, not hiroFetch: count it for rpc-budget.ts too
     const r = await fetch(`${baseUrl}/extended/v1/address/${address}/nonces`, { headers: hiroHeaders(baseUrl), signal });
+    noteStacksApiResponse(r.status);
     if (!r.ok) throw new Error(`nonce check failed: HTTP ${r.status}`);
     return (await r.json()) as NoncesResponse;
   });
