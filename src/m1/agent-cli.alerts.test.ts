@@ -89,3 +89,27 @@ test("journal lines that could not be written are reported on the next ping", as
   assert.deepEqual(rec.health, ["fail"]);
   assert.match(rec.healthBodies[0], /FAIL journal-write-failed: 2 journal line\(s\) not written \(last: EACCES/);
 });
+
+test("a wallet read that fails the consistency check alerts at once, with the reason (fold of #128 into D1)", async () => {
+  resetHarness({ ...baseWorld(), accountNonce: 7n });
+  world.onCycle = (n, w) => {
+    if (n === 1) {
+      w.yBase = 1_050_000_000n; w.nativeStxMicro = 1_050_000_000n; // a rise (allowed) that puts it out of band
+      w.xBase = 99_000n; // 0.00001 sBTC fewer than cycle 1, with no transaction: the read is wrong
+    }
+  };
+  await runAgent([...LIVE, "--interval", "60"], { cycles: 2 });
+  assert.deepEqual(rec.health, ["ok", "fail"]);
+  assert.match(rec.healthBodies[1], /FAIL read-inconsistent: balance fell with no transaction from this wallet \(nonce unchanged at 7\)/);
+  // The same reason must not also appear as a generic safety-halt line.
+  assert.doesNotMatch(rec.healthBodies[1], /safety-halt: wallet read inconsistent/);
+});
+
+test("an RPC budget over the alert threshold pings fail with the reason (fold of #129 into D1)", async () => {
+  resetHarness(outOfBandWorld());
+  process.env.RPC_BUDGET_PER_MIN = "1"; // the cycle's own requests are already >= 80% of this
+  await runAgent(LIVE);
+  assert.equal(rec.broadcasts.length, 1, "attention, not a gate: the rebalance still broadcast");
+  assert.deepEqual(rec.health, ["fail"]);
+  assert.match(rec.healthBodies[0], /FAIL rpc-budget: .*Stacks API requests in the last minute/);
+});
