@@ -12,10 +12,10 @@
 //   amount (deny mode), and the wallet must still have the STX fee;
 // - the full destination is printed and its last 6 characters must be typed back.
 // After it confirms, the withdrawal is recorded as a capital flow, so it isn't read as a loss
-// (a USDCx one at its USD value), and a USDCx withdrawal is taken off the owner's holds.
+// (a USDCx or sBTC one at its USD value), and a token withdrawal is taken off the owner's holds.
 //
-//   npm run m1:withdraw -- <amount> --to=<address> [--asset=stx|usdcx]                 # preview
-//   npm run m1:withdraw -- <amount> --to=<address> [--asset=stx|usdcx] --yes-mainnet   # send
+//   npm run m1:withdraw -- <amount> --to=<address> [--asset=stx|usdcx|sbtc]                 # preview
+//   npm run m1:withdraw -- <amount> --to=<address> [--asset=stx|usdcx|sbtc] --yes-mainnet   # send
 
 import { createInterface } from "node:readline/promises";
 import { makeSTXTokenTransfer, makeContractCall, broadcastTransaction, fetchNonce, Cl, Pc, PostConditionMode } from "@stacks/transactions";
@@ -25,7 +25,7 @@ import { publishMetrics, isPublishConfigured } from "./publish.js";
 import { killFilePresent, killPath } from "./kill.js";
 import { holdAssets, loadOwnerHolds, saveOwnerHolds } from "./owner-claims.js";
 import { consumeHolds, parseAmount, tokenWithdrawalFlow } from "./owner-withdraw.js";
-import { stxPriceUsd } from "./dlmm-recenter-exec.js";
+import { stxPriceUsd, btcPriceUsd } from "./dlmm-recenter-exec.js";
 
 const FEE_USTX = 50_000n;
 const argv = process.argv.slice(2);
@@ -55,10 +55,10 @@ async function main(): Promise<void> {
   if (allowed.length === 0) throw new Error("set OWNER_WITHDRAW_ADDRESSES in .env (your own addresses, comma-separated) first");
   if (!allowed.includes(to)) throw new Error(`refusing: ${to || "(no --to)"} is not on OWNER_WITHDRAW_ADDRESSES`);
   if (to === w.address) throw new Error("refusing: that is the agent wallet itself");
-  if (assetKey !== "stx" && assetKey !== "usdcx") throw new Error("usage: m1:withdraw -- <amount> --to=<address> [--asset=stx|usdcx] [--yes-mainnet]");
+  if (assetKey !== "stx" && assetKey !== "usdcx" && assetKey !== "sbtc") throw new Error("usage: m1:withdraw -- <amount> --to=<address> [--asset=stx|usdcx|sbtc] [--yes-mainnet]");
   const a = holdAssets()[assetKey];
   const amount = parseAmount(amountArg, a.decimals);
-  if (amount === null || amount <= 0n) throw new Error(`usage: m1:withdraw -- <amount> --to=<address> [--asset=stx|usdcx] (at most ${a.decimals} decimals)`);
+  if (amount === null || amount <= 0n) throw new Error(`usage: m1:withdraw -- <amount> --to=<address> [--asset=stx|usdcx|sbtc] (at most ${a.decimals} decimals)`);
   const human = Number(amount) / 10 ** a.decimals;
 
   const reserve = BigInt(Math.round(Number(process.env.STX_FEE_RESERVE ?? 50) * 1e6));
@@ -88,10 +88,13 @@ async function main(): Promise<void> {
   rl.close();
   if (typed !== to.slice(-6)) throw new Error("cancelled: nothing sent");
 
-  // The STX price for the USD record, read before sending: if it can't be read, nothing is sent
+  // The prices for the USD record, read before sending: if one can't be read, nothing is sent
   // (a withdrawal the agent can't account for would read as a loss and halt it).
+  // USDCx is valued at $1 (the agent's own peg checks read 0.998-1.000); sBTC at the BTC price.
   const usdPerStx = assetKey === "stx" ? 0 : await stxPriceUsd();
   if (assetKey !== "stx" && !(usdPerStx > 0)) throw new Error("refusing: STX/USD price unreadable; nothing sent");
+  const usdPerToken = assetKey === "sbtc" ? await btcPriceUsd() : 1;
+  if (!(usdPerToken > 0)) throw new Error("refusing: BTC/USD price unreadable; nothing sent");
   const nonce = await fetchNonce({ address: w.address, network: w.network });
   let tx;
   if (assetKey === "stx") {
@@ -128,9 +131,9 @@ async function main(): Promise<void> {
     const r = addCapitalFlow({ t: c.t, txid, stx: -human, note: "owner withdrawal" });
     console.log(`recorded as a capital flow (${r})`);
   } else {
-    // USDCx is valued at $1 here; the agent's own peg checks read 0.998-1.000.
-    const r = addCapitalFlow(tokenWithdrawalFlow(c.t, txid, assetKey, amount, a.decimals, 1, usdPerStx));
-    console.log(`recorded as a capital flow (${r}): $${human.toFixed(2)} at STX $${usdPerStx.toFixed(4)}`);
+    const flow = tokenWithdrawalFlow(c.t, txid, assetKey, amount, a.decimals, usdPerToken, usdPerStx);
+    const r = addCapitalFlow(flow);
+    console.log(`recorded as a capital flow (${r}): $${(-flow.usd).toFixed(2)} at STX $${usdPerStx.toFixed(4)}${assetKey === "sbtc" ? `, BTC $${usdPerToken.toFixed(0)}` : ""}`);
     saveOwnerHolds(newHolds!);
     console.log(`owner holds reduced by ${human} ${assetKey}`);
   }

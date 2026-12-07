@@ -154,24 +154,42 @@ export function organicApr({ currentValueY, basisXQty, basisYQty, basisT, mid, y
   return { netY, apr, days };
 }
 
-// The agent's addresses: the current one from the telemetry (falling back to the page's
-// configured address), plus every earlier one reached by following recorded key rotations
-// (m.walletMigrations, written by rotate-key-cli) back from it. Only a chain that ends at the
-// current wallet counts, so a stray entry can never add an unrelated address to the activity view.
-const STACKS_ADDR = /^S[PM][0-9A-Z]{28,41}$/;
-export function agentWallets(m, fallback) {
-  const current = m && STACKS_ADDR.test(m.wallet ?? "") ? m.wallet : fallback;
-  const migrations = (m?.walletMigrations ?? []).filter((x) => STACKS_ADDR.test(x?.from ?? "") && STACKS_ADDR.test(x?.to ?? ""));
-  const all = [current], past = [];
-  let cur = current;
-  for (;;) {
-    const mg = migrations.find((x) => x.to === cur && !all.includes(x.from));
-    if (!mg) break;
-    all.push(mg.from);
-    past.push({ address: mg.from, until: mg.t });
-    cur = mg.from;
+// The agent's addresses, fixed here rather than read from the telemetry (DSA-21): the page loads
+// its numbers from a gist, and a gist naming another wallet must not be able to point the
+// activity view, balances and explorer link at that wallet. A key rotation updates this list
+// in a reviewed commit. `until` is the rotation time (telemetry walletMigrations, 4 txids).
+export const AGENT_WALLETS = {
+  current: "SP33TPST13VDWXV25YS08PDYJ383597BJJYHP4YV4",
+  past: [{ address: "SP23PF43T06AH0BA2XD7XYKH16GECH242S238WK60", until: "2026-11-11T13:37:02Z" }],
+};
+export function knownWallets(known = AGENT_WALLETS) {
+  return { current: known.current, all: [known.current, ...known.past.map((p) => p.address)], past: known.past };
+}
+
+// A telemetry timestamp more than this far in the future is not believed (clock skew allowance).
+const MAX_FUTURE_MS = 10 * 60 * 1000;
+
+// Choose the telemetry copy to render, from the same-origin file and the gist mirror (DSA-21).
+// A copy is rejected, never rendered, when its `updated` or its last sample's time is missing or
+// in the future (a future time would sort first and read as "live" forever), or when it names a
+// wallet that isn't one of the agent's. Of the rest, the freshest wins. `rejected` says why each
+// was dropped, for the page to show.
+export function pickTelemetry(copies, nowMs = Date.now(), known = AGENT_WALLETS) {
+  const wallets = knownWallets(known).all;
+  const ok = [], rejected = [];
+  for (const m of copies ?? []) {
+    if (!m || typeof m !== "object") continue;
+    const u = Date.parse(m.updated);
+    const lastT = Date.parse(m.samples?.[m.samples.length - 1]?.t ?? m.updated);
+    const why = !Number.isFinite(u) ? "no valid update time"
+      : u > nowMs + MAX_FUTURE_MS || lastT > nowMs + MAX_FUTURE_MS ? `update time ${String(m.updated).slice(0, 40)} is in the future`
+      : !wallets.includes(m.wallet) ? `it names an unknown wallet (${String(m.wallet).slice(0, 48)})`
+      : null;
+    if (why) rejected.push(why);
+    else ok.push(m);
   }
-  return { current, all, past };
+  ok.sort((a, b) => Date.parse(b.updated) - Date.parse(a.updated));
+  return { m: ok[0] ?? null, rejected };
 }
 
 // Heartbeat uptime over the span the retained samples actually cover. The telemetry keeps only

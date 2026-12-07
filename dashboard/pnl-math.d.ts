@@ -25,10 +25,11 @@ export function organicApr(args: {
   minDays?: number;
 }): { netY: number | null; apr: number | null; days: number };
 
-export function agentWallets(
-  m: unknown,
-  fallback: string,
-): { current: string; all: string[]; past: { address: string; until: string }[] };
+export const AGENT_WALLETS: { current: string; past: { address: string; until: string }[] };
+
+export function knownWallets(known?: typeof AGENT_WALLETS): { current: string; all: string[]; past: { address: string; until: string }[] };
+
+export function pickTelemetry<M>(copies: (M | null | undefined)[], nowMs?: number, known?: typeof AGENT_WALLETS): { m: M | null; rejected: string[] };
 
 export function heartbeatUptime(
   samples: { t: string }[],

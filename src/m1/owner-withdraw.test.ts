@@ -33,6 +33,15 @@ test("tokenWithdrawalFlow: negative, USD fixed, STX equivalent at that time", ()
   assert.deepEqual(f, { t: "2026-12-01T12:00:00Z", txid: "0xabc", stx: -3600, asset: "usdcx", amount: "-900000000", usd: -900, note: "owner withdrawal" });
 });
 
+test("tokenWithdrawalFlow: sBTC (8 decimals) valued at the BTC price, and counted as a fixed-USD flow", () => {
+  const f = tokenWithdrawalFlow("2026-12-01T12:00:00Z", "0xdef", "sbtc", 1_975_890n, 8, 60_000, 0.25);
+  assert.ok(Math.abs(f.usd - -1185.534) < 1e-9);
+  assert.ok(Math.abs(f.stx - -4742.136) < 1e-6);
+  assert.equal(f.amount, "-1975890");
+  assert.ok(Math.abs(withdrawnUsd([f], null, null) - 1185.534) < 1e-9);
+  assert.equal(withdrawnStx([f], null, null, { stxOnly: true }), 0);
+});
+
 test("drawdown: a USDCx withdrawal counts at its fixed USD value, not revalued with STX", () => {
   const flows: CapitalFlow[] = [
     { t: "2026-11-20T00:00:00Z", txid: "s", stx: -100, note: "owner withdrawal" },

@@ -102,7 +102,7 @@ test("freeBytes: a directory that doesn't exist yet reads its nearest existing p
 
 test("the drill sends one of each D1 alert, all as fail", async () => {
   const { DRILL_EVENTS } = await import("./alerts.js");
-  const d1 = ["drawdown-halt", "safety-halt", "circuit-breaker", "kill-long", "xyk-abort", "trade-cap", "fee-reserve-low", "disk-low", "journal-write-failed"];
+  const d1 = ["drawdown-halt", "safety-halt", "circuit-breaker", "kill-long", "xyk-abort", "trade-cap", "fee-reserve-low", "disk-low", "journal-write-failed", "read-inconsistent", "rpc-budget"];
   assert.deepEqual(DRILL_EVENTS.map((e) => e.kind).sort(), [...d1].sort());
   assert.ok(DRILL_EVENTS.every((e) => e.severity === "fail"));
 });

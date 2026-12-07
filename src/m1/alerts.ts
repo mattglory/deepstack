@@ -82,15 +82,16 @@ export function killEvent(killedSinceMs: number | null, nowMs: number, alertAfte
 }
 
 /**
- * The safety gate's halt reasons (safety.ts assessSafety). KILL is reported by killEvent, and an
- * unusable baseline is a risk-state problem, so both are skipped here. A drawdown halt needs a
+ * The safety gate's halt reasons (safety.ts assessSafety). KILL is reported by killEvent, an
+ * unusable baseline is a risk-state problem, and an inconsistent wallet read is the
+ * read-inconsistent event, so all three are skipped here. A drawdown halt needs a
  * human every time. The others (price divergence, no price reference, pool paused) clear on their
  * own and usually do within a cycle or two, so they alert only once they have lasted `persistCycles`.
  */
 export function haltEvents(reasons: string[], streak: number, persistCycles: number): SafetyEvent[] {
   const out: SafetyEvent[] = [];
   for (const r of reasons) {
-    if (/kill-switch/i.test(r) || /baseline unusable/i.test(r)) continue;
+    if (/kill-switch/i.test(r) || /baseline unusable/i.test(r) || /wallet read inconsistent/i.test(r)) continue;
     if (/drawdown/i.test(r)) out.push({ kind: "drawdown-halt", severity: "fail", detail: r });
     else if (streak >= persistCycles) out.push({ kind: "safety-halt", severity: "fail", detail: `${r} (for ${streak} cycles)` });
     else out.push({ kind: "safety-halt", severity: "info", detail: `${r} (cycle ${streak} of ${persistCycles} before it alerts)` });
@@ -167,4 +168,6 @@ export const DRILL_EVENTS: SafetyEvent[] = [
   { kind: "fee-reserve-low", severity: "fail", detail: "native STX 42 is below the 50 STX fee reserve" },
   { kind: "disk-low", severity: "fail", detail: "350 MB free where the journal is written (alert below 500 MB)" },
   { kind: "journal-write-failed", severity: "fail", detail: "1 journal line(s) not written (last: ENOSPC): the audit trail has a gap" },
+  { kind: "read-inconsistent", severity: "fail", detail: "balance fell with no transaction from this wallet (nonce unchanged at 7): sBTC 100000 → 99000" },
+  { kind: "rpc-budget", severity: "fail", detail: "950 Stacks API requests in the last minute (95% of the 1000/min budget)" },
 ];

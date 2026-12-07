@@ -4,7 +4,7 @@ The M2 pilot needs the agent running continuously on mainnet at ≥95% uptime. T
 allows roughly **36 hours of downtime across 30 days**, so the goal here is boring: a
 process that restarts itself, tells you when it's unhappy, and holds its evidence safely.
 
-This box will hold a **seed phrase for a funded mainnet wallet**. Treat it as a hot wallet
+This box holds the **signing key for a funded mainnet wallet**. Treat it as a hot wallet
 host, not a dev box.
 
 ---
@@ -30,7 +30,10 @@ still worth a plan rather than assuming it'll never need to move.
 - **Routine:** no fixed rotation schedule during the pilot — the cost of rotating
   (deriving a new wallet, unwinding and rebuilding every LP/DLMM position, re-pointing
   the agent) outweighs the benefit for a key already scoped to pilot inventory only.
-  Revisit if this moves from a fixed-term pilot to a standing deployment.
+  Revisit if this moves from a fixed-term pilot to a standing deployment. *Update
+  (2026-11): the pilot is over and the agent is a standing deployment; the key was rotated
+  on 11 November 2026 with the procedure below. A routine rotation schedule has not been set
+  yet.*
 - **Triggered:** rotate immediately on any suspected VPS compromise, any operator
   access change you can't fully account for, or any sign the key material left this box.
 - **Procedure** (`npm run m1:rotate-key`, run on the VPS in `/opt/deepstack`; the new key is
@@ -245,7 +248,9 @@ rm /opt/deepstack/KILL        # resumes
 
 ---
 
-## Open issues to settle before 1 September
+## Pre-pilot open issues (August 2026, kept as a record)
+
+*These were settled or overtaken before or during the pilot; current state is in the sections above.*
 
 **~~Telemetry does not reach the public dashboard.~~ Resolved** — gist mirror, see §5b.
 Remaining setup is operational: create the gist + token, set `CFG.metricsMirror`, redeploy
