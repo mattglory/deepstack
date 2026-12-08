@@ -12,6 +12,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { broadcastTransaction, type StacksTransactionWire } from "@stacks/transactions";
 import { config } from "../config.js";
+import { noteStacksApiRequest, noteStacksApiResponse } from "./rpc-budget.js";
 
 const strip = (s: string) => s.trim().replace(/\/+$/, "");
 
@@ -73,7 +74,11 @@ export function hiroFetch(baseUrl: string): typeof fetch {
     const attempt = attemptSignal.getStore();
     const signal = attempt && init?.signal ? AbortSignal.any([attempt, init.signal]) : (attempt ?? init?.signal);
     const withKey = Object.keys(extra).length === 0 ? init : { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), ...extra } };
-    return fetch(url, signal ? { ...withKey, signal } : withKey);
+    noteStacksApiRequest(); // rpc-budget.ts: every hiroFetch call is Stacks API traffic
+    return fetch(url, signal ? { ...withKey, signal } : withKey).then((res) => {
+      noteStacksApiResponse(res.status);
+      return res;
+    });
   }) as typeof fetch;
 }
 
@@ -103,7 +108,9 @@ export function withTipParam(url: string, tip: string): string {
 /** The latest block the indexer has: its index block hash (no 0x) and height. */
 export async function latestBlock(): Promise<{ hash: string; height: number }> {
   return withRpc(async (baseUrl, signal) => {
+    noteStacksApiRequest(); // raw fetch, not hiroFetch: count it for rpc-budget.ts too
     const r = await fetch(`${baseUrl}/extended/v2/blocks?limit=1`, { headers: hiroHeaders(baseUrl), signal });
+    noteStacksApiResponse(r.status);
     if (!r.ok) throw new Error(`latest block: HTTP ${r.status}`);
     const b = ((await r.json()) as { results?: { index_block_hash?: string; height?: number }[] }).results?.[0];
     const hash = String(b?.index_block_hash ?? "").replace(/^0x/i, "").toLowerCase();

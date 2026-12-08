@@ -32,6 +32,7 @@ import { mock } from "node:test";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { noteStacksApiRequest, noteStacksApiResponse, resetRpcUsage } from "./rpc-budget.js";
 
 const REAL_RPC = process.env.HARNESS_REAL_RPC === "1";
 
@@ -43,7 +44,7 @@ const ENV_KEYS_CLEARED = [
   "ALLOCATION_MODE", "EXPERIMENT_BAND_MODE", "MIN_TRADE_VALUE_Y", "STX_FEE_RESERVE", "EXEC_MIN_EDGE_BPS",
   "EXEC_MAX_DEFER", "MAX_CONSECUTIVE_FAILURES", "DLMM_FAIL_STREAK_LIMIT", "FLASH_FAIL_STREAK_LIMIT",
   "DLMM_HALF_WIDTH", "DLMM_TARGET_USD", "DLMM_PIN_HALF_WIDTH", "MAX_POOL_SHARE_BPS", "CYCLE_TIMEOUT_MS",
-  "RESERVATION_MODE",
+  "RESERVATION_MODE", "RPC_BUDGET_PER_MIN", "RPC_BUDGET_ALERT_PCT",
 ];
 const ENV_BASE: Record<string, string> = {
   APP_DIR: join(TMP, "app"),
@@ -220,9 +221,14 @@ if (!REAL_RPC) {
 const fakeFetch = (async (input: unknown, init?: RequestInit) => {
   const url = String(input instanceof Request ? input.url : input);
   rec.fetches.push(url);
-  if (world.net) return world.net(url, init);
-  if (url.includes("/extended/v1/tx/")) return new Response(JSON.stringify({ tx_status: world.txStatus }), { status: 200 });
-  throw new Error(`network disabled in agent-cli harness: ${url}`);
+  noteStacksApiRequest(); // the harness's rpc.js mock routes hiroFetch here, so count it (rpc-budget.ts)
+  const res = world.net
+    ? await world.net(url, init)
+    : url.includes("/extended/v1/tx/")
+      ? new Response(JSON.stringify({ tx_status: world.txStatus }), { status: 200 })
+      : (() => { throw new Error(`network disabled in agent-cli harness: ${url}`); })();
+  noteStacksApiResponse(res.status);
+  return res;
 }) as typeof fetch;
 globalThis.fetch = fakeFetch;
 
@@ -419,6 +425,7 @@ export function resetHarness(w: World = baseWorld(), opts: { keepState?: boolean
   world = w;
   cycle = 0;
   resetEnv();
+  resetRpcUsage(); // rpc-budget.ts window is module state; don't leak counts between tests
   rmSync(KILL_FILE, { force: true });
   if (!opts.keepState) for (const k of STATE_FILES) rmSync(ENV_BASE[k], { force: true });
 }
