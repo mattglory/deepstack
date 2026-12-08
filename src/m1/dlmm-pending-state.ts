@@ -7,6 +7,7 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { extraDlmmPairs, pairScopedPath, primaryDlmmPair } from "./dlmm-pairs.js";
 
 export interface PendingReadd {
   pair: string;
@@ -21,8 +22,9 @@ export interface PendingReadd {
   pendingSwap?: { txid: string; direction: "x-for-y" | "y-for-x" };
 }
 
-export function pendingStatePath(): string {
-  return process.env.DLMM_PENDING_STATE_PATH ?? "journal/dlmm-pending-readd.json";
+// An extra DLMM pair (dlmm-pairs.ts) keeps its own: journal/dlmm-pending-readd.<pair>.json.
+export function pendingStatePath(pair?: string | null): string {
+  return pairScopedPath(process.env.DLMM_PENDING_STATE_PATH ?? "journal/dlmm-pending-readd.json", pair);
 }
 
 export function loadPending(path = pendingStatePath()): PendingReadd | null {
@@ -52,6 +54,13 @@ export function clearPending(path = pendingStatePath()): void {
   rmSync(path, { force: true });
 }
 
+// Every pending file that can hold loose tokens in the shared wallet: the primary pair's and
+// each extra pair's (dlmm-pairs.ts). Throws when the pair configuration is invalid
+// (extraDlmmPairs), which callers must treat as "unknown" and hold (fail closed).
+export function allPendingStatePaths(): string[] {
+  return [primaryDlmmPair(), ...extraDlmmPairs()].map((pair) => pendingStatePath(pair));
+}
+
 // While a DLMM re-add is pending, its withdrawn tokens sit loose in the same wallet as the XYK
 // side's inventory, and nothing marks them as reserved. The XYK step must not trade then: on
 // 2026-11-14/15 a re-add stopped after three aborted rebalance swaps, and over the next ten hours
@@ -60,12 +69,52 @@ export function clearPending(path = pendingStatePath()): void {
 // Returns why the XYK step must hold this cycle, or null. A pending record is enough to hold. So is
 // a file that exists but cannot be read: loadPending returns null for it, and treating that as
 // "nothing pending" would let the XYK step trade the loose tokens again (fail closed).
-export function xykHoldReasonForPendingReadd(path = pendingStatePath()): string | null {
-  const p = loadPending(path);
-  if (!p) {
-    return existsSync(path)
-      ? `the pending DLMM re-add file ${path} exists but cannot be read; the XYK step holds until a human fixes or removes it`
-      : null;
+// EVERY pair's file is checked, not just the primary's (R89-1): an extra pair's withdrawn tokens
+// (stx-sbtc: STX and sBTC, exactly the XYK pool's two tokens) sit in the same wallet.
+export function xykHoldReasonForPendingReadd(paths?: string[]): string | null {
+  let list: string[];
+  if (paths) {
+    list = paths;
+  } else {
+    try {
+      list = allPendingStatePaths();
+    } catch (err) {
+      return `cannot tell which DLMM pairs may have a pending re-add (${(err as Error).message}); the XYK step holds until the configuration is fixed`;
+    }
   }
-  return `a DLMM re-add is pending (${p.pair}, since ${p.t}); its withdrawn tokens are in the wallet, so the XYK step holds until it is finished or abandoned`;
+  for (const path of list) {
+    const p = loadPending(path);
+    if (!p) {
+      if (existsSync(path))
+        return `the pending DLMM re-add file ${path} exists but cannot be read; the XYK step holds until a human fixes or removes it`;
+      continue;
+    }
+    return `a DLMM re-add is pending (${p.pair}, since ${p.t}); its withdrawn tokens are in the wallet, so the XYK step holds until it is finished or abandoned`;
+  }
+  return null;
+}
+
+// The same rule inside the DLMM step (R89-1): pair `ownPath`'s recenter or open must not start
+// while ANOTHER pair's re-add is pending — the other pair's withdrawn tokens sit loose in the
+// same balance this pair's open would size from and its rebalance swaps would spend. The pair's
+// own pending file is the resume path's concern, not this check's. Unreadable file or invalid
+// pair configuration: hold (fail closed), same as the XYK hold.
+export function otherPairPendingHoldReason(ownPath: string): string | null {
+  let list: string[];
+  try {
+    list = allPendingStatePaths();
+  } catch (err) {
+    return `cannot tell which DLMM pairs may have a pending re-add (${(err as Error).message}); holding rather than risk spending another pair's tokens`;
+  }
+  for (const path of list) {
+    if (path === ownPath) continue;
+    const p = loadPending(path);
+    if (!p) {
+      if (existsSync(path))
+        return `another pair's pending re-add file ${path} exists but cannot be read; holding until a human fixes or removes it`;
+      continue;
+    }
+    return `the ${p.pair} pair's re-add is pending (since ${p.t}); its withdrawn tokens share this wallet, so this pair holds rather than spend them`;
+  }
+  return null;
 }
