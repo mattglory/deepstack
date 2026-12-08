@@ -157,20 +157,53 @@ test("withdrawals are added back before comparing with HODL", () => {
   assert.equal(ilAdjustedReturn({ pilotBaseline: m.pilotBaseline }, after), -76.5); // what it showed before
 });
 
-test("agentWallets: follows recorded rotations back from the current wallet only", async () => {
-  const { agentWallets } = await import("./pnl-math.js");
-  const A = "SP23PF43T06AH0BA2XD7XYKH16GECH242S238WK60";
-  const B = "SP3K8BC0PPEVCV7NZ6QSRWPQ2JE9E5B6N3PA0KBR9";
-  const C = "SP000000000000000000002Q6VF78";
-  assert.deepEqual(agentWallets(null, A), { current: A, all: [A], past: [] });
-  const m = { wallet: B, walletMigrations: [{ t: "2026-11-05T09:00:00Z", from: A, to: B, txids: [] }] };
-  assert.deepEqual(agentWallets(m, A).all, [B, A]);
-  assert.equal(agentWallets(m, A).past[0].until, "2026-11-05T09:00:00Z");
-  // An entry that doesn't lead to the current wallet adds nothing.
-  const stray = { wallet: B, walletMigrations: [{ t: "x", from: C, to: A }] };
-  assert.deepEqual(agentWallets(stray, A).all, [B]);
-  // Garbage in the telemetry falls back to the configured address.
-  assert.equal(agentWallets({ wallet: "<script>" }, A).current, A);
+test("knownWallets: the fixed agent set, current first, whatever the telemetry says", async () => {
+  const { knownWallets, AGENT_WALLETS } = await import("./pnl-math.js");
+  const w = knownWallets();
+  assert.equal(w.current, "SP33TPST13VDWXV25YS08PDYJ383597BJJYHP4YV4");
+  assert.deepEqual(w.all, ["SP33TPST13VDWXV25YS08PDYJ383597BJJYHP4YV4", "SP23PF43T06AH0BA2XD7XYKH16GECH242S238WK60"]);
+  assert.equal(w.past[0].until, "2026-11-11T13:37:02Z");
+  assert.equal(AGENT_WALLETS.current, w.current);
+});
+
+// Tampered telemetry (DSA-21): the gist is a writable mirror, so the page must not believe a copy
+// that names another wallet or claims a time in the future.
+test("pickTelemetry: a tampered gist (foreign wallet, future time) is rejected, never rendered", async () => {
+  const { pickTelemetry } = await import("./pnl-math.js");
+  const now = Date.parse("2026-12-01T20:00:00Z");
+  const good = { wallet: "SP33TPST13VDWXV25YS08PDYJ383597BJJYHP4YV4", updated: "2026-12-01T19:45:00Z", samples: [{ t: "2026-12-01T19:45:00Z" }] };
+  const old = { wallet: "SP23PF43T06AH0BA2XD7XYKH16GECH242S238WK60", updated: "2026-07-21T08:35:16Z", samples: [] }; // same-origin copy, a past agent wallet
+  const foreign = { ...good, wallet: "SP11ZVE416VBBTM9TE4J9633QXSN6J5KRJ9S2EK0K", updated: "2026-12-01T19:59:00Z" };
+  const future = { ...good, updated: "2099-01-01T00:00:00Z" };
+  const futureSample = { ...good, updated: "2026-12-01T19:59:00Z", samples: [{ t: "2030-01-01T00:00:00Z" }] };
+  const noWallet = { updated: "2026-12-01T19:59:00Z", samples: [] };
+
+  let r = pickTelemetry([old, foreign], now);
+  assert.equal(r.m, old, "the foreign copy is fresher but is not believed");
+  assert.match(r.rejected[0], /unknown wallet/);
+
+  r = pickTelemetry([old, good, future], now);
+  assert.equal(r.m, good, "a future update time can't win the freshness sort");
+  assert.match(r.rejected[0], /future/);
+
+  r = pickTelemetry([futureSample, noWallet, { updated: "garbage" }], now);
+  assert.equal(r.m, null);
+  assert.equal(r.rejected.length, 3);
+
+  assert.equal(pickTelemetry([old, good], now).m, good, "untampered: freshest known copy wins");
+  assert.equal(pickTelemetry([{ ...good, updated: "2026-12-01T20:05:00Z" }], now).m.updated, "2026-12-01T20:05:00Z", "small clock skew is allowed");
+});
+
+test("pilot archive: uptime equals docs/PILOT_RESULTS.md (97.3%, 1,401 of 1,440), window closed", async () => {
+  const { readFileSync } = await import("node:fs");
+  const a = JSON.parse(readFileSync(new URL("./pilot-2026-09.json", import.meta.url), "utf8"));
+  assert.equal(a.pilotStartedAt, "2026-08-28T20:59:43Z");
+  assert.equal(a.pilotEndedAt, "2026-09-27T20:59:00Z");
+  assert.ok(a.samples.every((s) => s.t >= a.pilotStartedAt && s.t <= a.pilotEndedAt));
+  const up = heartbeatUptime(a.samples, a.intervalSec, a.pilotStartedAt);
+  assert.deepEqual([up.beats, up.expected, up.pct.toFixed(1)], [1401, 1440, "97.3"]);
+  const results = readFileSync(new URL("../docs/PILOT_RESULTS.md", import.meta.url), "utf8");
+  assert.match(results, /\*\*97\.3%\*\* \(1,401 of 1,440 expected heartbeats\)/);
 });
 
 test("trackRecordEnd: ends at the first owner deposit after the anchor; withdrawals don't end it", async () => {
@@ -199,4 +232,74 @@ test("capitalAllocation: counts both positions and free balances, in STX, summin
   assert.deepEqual(e.parts.map((p) => [p.label, p.pct]), [["DLMM position", 75], ["DLMM stx-sbtc", 25]]);
   // Empty parts are left out; no positions and no balances → nothing to draw.
   assert.equal(capitalAllocation({ yBase: "0", xBase: "0", mid: 1 }).parts.length, 0);
+});
+
+test("capitalAllocation: a pending DLMM re-add is its own slice, taken out of free sBTC/USDCx (2026-11-15)", async () => {
+  const { capitalAllocation } = await import("./pnl-math.js");
+  // 0.0223 sBTC + 804.6 USDCx loose; 0.0412 sBTC + 595.85 USDCx are the re-add's (capped at what is there).
+  const a = capitalAllocation({ yBase: "0", xBase: "2230000", mid: 240_000, stxUsd: 0.26, freeUsdcxValueY: 804.6 / 0.26, dlmmPendingX: 0.0412, dlmmPendingY: 595.85 });
+  const by = Object.fromEntries(a.parts.map((p) => [p.key, p.valueY]));
+  assert.equal(by.sbtc, undefined, "all loose sBTC is the re-add's");
+  assert.ok(Math.abs(by["dlmm-pending"] - (0.0223 * 240_000 + 595.85 / 0.26)) < 1e-6);
+  assert.ok(Math.abs(by.usdcx - (804.6 - 595.85) / 0.26) < 1e-6);
+});
+
+test("dailyCapitalSeries: one point per day, live data wins over history, USD from each day's price", async () => {
+  const { dailyCapitalSeries } = await import("./pnl-math.js");
+  const h = [{ t: "2026-07-10T23:00:00Z", mid: 1, xBase: "0", yBase: "100000000", lpValueY: 0, stxUsd: 0.5 }];
+  const live = [{ t: "2026-07-10T23:59:00Z", mid: 1, xBase: "0", yBase: "200000000", lpValueY: 0, stxUsd: 0.5 }, { t: "2026-07-11T10:00:00Z", mid: 1, xBase: "0", yBase: "0", lpValueY: 0 }];
+  const r = dailyCapitalSeries(h, [], live);
+  assert.deepEqual(r.map((p) => [p.day, p.totalUsd]), [["2026-07-10", 100]], "a day without a USD price is dropped");
+});
+
+import { heartbeatUptime, heartbeatDays, walletLegs } from "./pnl-math.js";
+
+// heartbeatUptime: measured over the retained beats' own span, not the whole pilot window.
+const beatsEvery = (startIso, n, sec) => Array.from({ length: n }, (_, i) => ({ t: new Date(Date.parse(startIso) + i * sec * 1000).toISOString() }));
+
+test("heartbeatUptime: full cadence over the retained span → 100%, even when the window started long before", () => {
+  const ss = beatsEvery("2026-10-07T00:00:00Z", 2000, 1800);
+  const up = heartbeatUptime(ss, 1800, "2026-08-28T20:59:43Z");
+  assert.equal(up.beats, 2000);
+  assert.equal(up.expected, 2000);
+  assert.equal(up.pct, 100);
+});
+
+test("heartbeatUptime: missing beats inside the span lower it", () => {
+  const ss = beatsEvery("2026-11-01T00:00:00Z", 100, 1800).filter((_, i) => i % 2 === 0 || i === 99);
+  const up = heartbeatUptime(ss, 1800, "2026-11-01T00:00:00Z");
+  assert.equal(up.expected, 100);
+  assert.equal(up.beats, 51);
+});
+
+test("heartbeatUptime: no cadence or a single beat → null (n/a, never a made-up number)", () => {
+  assert.equal(heartbeatUptime(beatsEvery("2026-11-01T00:00:00Z", 5, 1800), 0, "2026-11-01T00:00:00Z"), null);
+  assert.equal(heartbeatUptime(beatsEvery("2026-11-01T00:00:00Z", 1, 1800), 1800, "2026-11-01T00:00:00Z"), null);
+});
+
+test("heartbeatDays: counts days with a beat across every source, and sees a dead day", () => {
+  const history = [{ t: "2026-08-28T23:00:00Z" }, { t: "2026-08-29T23:00:00Z" }];
+  const daily = [{ t: "2026-08-31T23:00:00Z" }];
+  const samples = [{ t: "2026-09-01T10:00:00Z" }, { t: "2026-09-01T11:00:00Z" }];
+  assert.deepEqual(heartbeatDays("2026-08-28T20:59:43Z", "2026-09-01T11:00:00Z", [history, daily, samples, undefined]), { covered: 4, total: 5 });
+});
+
+test("walletLegs: sums a multi-bin DLMM swap per asset and reads STX from stx_transfers, not stx_sent", () => {
+  const me = "SPME", pool = "SMPOOL", sb = "x.sbtc::sbtc", us = "x.usdcx::usdcx";
+  const r = {
+    stx_sent: "1100300000", // includes the 0.3 STX fee
+    ft_transfers: [
+      { asset_identifier: us, amount: "228238218", sender: pool, recipient: me },
+      { asset_identifier: us, amount: "51847118", sender: pool, recipient: me },
+      { asset_identifier: sb, amount: "100", sender: pool, recipient: "SPOTHER" },
+    ],
+    stx_transfers: [
+      { amount: "859050959", sender: me, recipient: pool },
+      { amount: "194949041", sender: me, recipient: pool },
+    ],
+  };
+  const legs = walletLegs(r, (a) => a === me, { [sb]: { sym: "sBTC", dp: 8 }, [us]: { sym: "USDCx", dp: 6 } });
+  assert.deepEqual(legs.sent, { STX: 1054 });
+  assert.equal(Math.round(legs.received.USDCx * 1e6), 280085336);
+  assert.equal(legs.received.sBTC, undefined);
 });

@@ -63,12 +63,12 @@ Regardless of score, DeepStack always runs its own **oracle-sanity + kill-switch
 
 ---
 
-## Current scorecard (as of 2026-07)
+## Current scorecard (as of 2026-07; HODLMM row updated 2026-12)
 
 | Venue | Sec/Audit | Yield src | Exit | Gov | Oracle | Access | Verdict |
 |---|---|---|---|---|---|---|---|
 | **Bitflow XYK (sBTC-STX, STX-aeUSDC)** | 2 | 2 | 2 | 1 | 2 (no oracle; reserves) | 2 | **GREEN** — validated, in use |
-| **Bitflow HODLMM** | 2 (audited) | 2 | 2 | 1 | 1 | 🛑 0 (first-party only) | **GATED** (access) |
+| **Bitflow HODLMM** | 2 (audited) | 2 | 2 | 1 | 1 | 2 for direct LP positions (the Keepers strategy layer is first-party only) | **GREEN**, in use since Aug 2026 (sBTC/USDCx DLMM) |
 | **Velar spot AMM** | 2 (CoinFabrik) | 2 | 1 | 1 | 2 | 2 | **YELLOW** — usable, modest size |
 | **Velar PerpDEX** | 🛑 0 (exploit, no re-audit) | 2 | 1 | 0 (no pause) | 🛑 0 (was manipulable) | 2 | **GATED** — see VELAR_VERIFY.md |
 | **ALEX STXDX orderbook** | 🛑 0 (2 exploits) | 1 | 1 | 0 | 1 | 0 (whitelist, BUSL) | **AVOID** (+ likely superseded by ALEX2) |

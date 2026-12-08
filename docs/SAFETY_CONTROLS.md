@@ -106,6 +106,14 @@ verdicts; the assessment line is printed and journaled every cycle.
   lifetime: successful XYK trades are counted in `journal/xyk-trades.json`
   (`src/m1/risk-state.ts`) and survive restarts. An unreadable file reads as the budget
   exhausted (observe-only). Operator reset: delete the file.
+- **Wallet read check**: a balance in the wallet can only fall through a transaction the
+  wallet signed, and each one raises the account nonce. Each cycle compares its pinned read
+  (raw balances plus the nonce at the same block) with the last trusted one. A balance that
+  fell while the nonce stayed the same, or a nonce that went backwards, means the read is
+  wrong: no XYK or DLMM write happens that cycle, the reason is journalled
+  (`read-inconsistent`) and the healthcheck pings fail. Rises are allowed (anyone can send
+  tokens). The first cycle after a restart has nothing to compare with
+  (`src/m1/read-consistency.ts`).
 - **Key handling**: the signing key/seed is read only from a gitignored `.env`, never
   logged, never committed; dry-run builders sign with ephemeral random keys.
 - **Audit trail**: every cycle appends a decision record (observation, safety verdict,
