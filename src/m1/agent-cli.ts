@@ -38,7 +38,7 @@ import { recenterOnce, resolveToken, stxPriceUsd, ftBalance, dlmmVol, pinnedHalf
 import { readUserPosition } from "./dlmm-position.js";
 import { loadDeposit, feesEarned } from "./dlmm-fees.js";
 import { DLMM_POOLS, readDlmmState, pinMismatch } from "./dlmm-read.js";
-import { isKilled } from "./kill.js";
+import { isKilled, killedSinceMs } from "./kill.js";
 import { tuneParams, type MarketState, type TunedParams } from "./ai/tune.js";
 import { getExternalMid, assessSafety, defaultSafetyParams, type SafetyResult } from "./safety.js";
 import { checkNonceSafety } from "./nonce-safety.js";
@@ -49,7 +49,11 @@ import { decideHaven, defaultHavenParams } from "./haven.js";
 import { trendObserveStep } from "./trend-io.js";
 import { cacheAfterDeposit, checkEmptyPosition } from "./dlmm-value-guard.js";
 import { realizedVolDaily } from "./lvr.js";
-import { appendJournal, pingHealthcheck } from "./journal.js";
+import { appendJournal, pingHealthcheck, takeJournalWriteFailures } from "./journal.js";
+import {
+  type SafetyEvent, pingStatus, formatAlertBody, killEvent, haltEvents, xykAbortEvent, tradeCapEvent,
+  feeReserveEvent, freeBytes, diskEvent, journalEvent, envPositive,
+} from "./alerts.js";
 import { publishMetrics, isPublishConfigured } from "./publish.js";
 import { withRpc, hiroFetch, atChainTip, currentChainTip } from "./rpc.js";
 import { nodeAccountNonce } from "./tip-balances.js";
@@ -872,6 +876,14 @@ export async function main() {
   // MM bot defaults MAX_CONSECUTIVE_API_ERRORS to) — a sustained outage, not the odd blip
   // supervise.ts already tolerates by design. Resets the moment any cycle succeeds.
   const CIRCUIT_BREAKER_THRESHOLD = Math.max(1, Number(process.env.MAX_CONSECUTIVE_FAILURES ?? 5));
+  // Safety-event alerts (alerts.ts, roadmap D1). KILL is deliberate: it alerts only once it has been
+  // on this long. A halt that clears on its own (divergence, no price reference, pool paused) alerts
+  // once it has lasted this many cycles; a drawdown halt alerts at once.
+  const KILL_ALERT_HOURS = envPositive("KILL_ALERT_HOURS", 24);
+  const HALT_ALERT_CYCLES = envPositive("HALT_ALERT_CYCLES", 4);
+  const DISK_MIN_FREE_MB = envPositive("DISK_MIN_FREE_MB", 500);
+  let haltStreak = 0; // consecutive cycles with a self-clearing safety halt
+  let tradeCapAlerted = false; // the --max-trades alert fires once per process
   const step = async () => {
     // Set when a DLMM broadcast fails this tick — read by the healthcheck ping below.
     // DLMM's own try/catch deliberately swallows its errors so a bad DLMM cycle never
@@ -885,6 +897,7 @@ export async function main() {
     let flashFailedThisTick = false;
     let reservationAlertThisTick = false; // an unreadable claim file, or an over-claim not explained by our own last transaction
     let readAlertThisTick = false; // a wallet read that fails read-consistency.ts
+    let readInconsistentReason: string | null = null; // its reason, for the cycle's read-inconsistent alert
     // Every chain read in the snapshot at one block (rpc.ts atChainTip, review R105-1): on
     // 2026-11-21 reads from two heights valued the DLMM position as empty and the halt fired.
     const snap: Snapshot = await atChainTip(async (tip) => ({ ...(await readMarket(w)), chainTipHeight: tip.height }));
@@ -987,6 +1000,7 @@ export async function main() {
       safety.safe = false;
       safety.reasons.push(`drawdown baseline unusable: ${baselineProblem} (delete the file to re-baseline)`);
     }
+    const tradesAtStart = trades; // the cap alert is about this cycle being blocked, not the trade that reached it
     // A balance can only fall through a transaction this wallet signed (read-consistency.ts). If it
     // fell with no such transaction, the read is wrong: no XYK or DLMM write acts on it this cycle.
     if (snap.walletRead) {
@@ -995,6 +1009,7 @@ export async function main() {
         safety.safe = false;
         safety.reasons.push(`wallet read inconsistent: ${readProblem}`);
         readAlertThisTick = true;
+        readInconsistentReason = readProblem;
         appendJournal({ t: new Date().toISOString(), type: "read-inconsistent", reason: readProblem, chainTipHeight: snap.chainTipHeight });
       } else {
         lastWalletRead = snap.walletRead;
@@ -1158,7 +1173,37 @@ export async function main() {
         appendJournal({ t: new Date().toISOString(), type: "rpc-budget", reason: rpcAlert, requests: rpc.requests, rateLimited: rpc.rateLimited });
       }
       ownTxLastCycle = ownTxThisCycle;
-      await pingHealthcheck(dlmmFailedThisTick || flashFailedThisTick || publishFailed || reservationAlertThisTick || readAlertThisTick || riskStateProblems.length || rpcAlert ? "fail" : "ok");
+      // Safety events of this cycle (alerts.ts, roadmap D1): the one ping below carries them as its
+      // body, and any "fail" event makes it a /fail ping. The first five are the alerts that existed
+      // before (DLMM, flash, publish, reservation, risk state), now with a reason attached.
+      haltStreak = safety.reasons.some((r) => !/kill-switch|drawdown|baseline unusable|wallet read inconsistent/i.test(r)) ? haltStreak + 1 : 0;
+      const fail = (kind: string, detail: string): SafetyEvent => ({ kind, severity: "fail", detail });
+      const events = [
+        dlmmFailedThisTick ? fail("dlmm", "a live DLMM attempt failed, or a pending re-add could not finish (see the journal)") : null,
+        flashFailedThisTick ? fail("flash", "a flash rebalance was attempted and did not execute (see the journal)") : null,
+        publishFailed ? fail("publish", "the telemetry gist could not be updated") : null,
+        reservationAlertThisTick ? fail("reservation", reservation.alert ?? "reservation claim problem") : null,
+        readAlertThisTick ? fail("read-inconsistent", readInconsistentReason ?? "a wallet read failed the read-consistency check (see the journal)") : null,
+        ...riskStateProblems.map((p) => fail("risk-state", p)),
+        failStreak >= CIRCUIT_BREAKER_THRESHOLD
+          ? ({ kind: "circuit-breaker", severity: "info", detail: `${failStreak} failed cycles before this one froze trading this cycle; this one completed, so it resets` } as SafetyEvent)
+          : null,
+        ...haltEvents(safety.reasons, haltStreak, HALT_ALERT_CYCLES),
+        killEvent(killedSinceMs(), Date.now(), KILL_ALERT_HOURS),
+        xykAbortEvent(tickJournal),
+        tradeCapEvent(live, tradesAtStart, f.maxTrades, tradeCapAlerted),
+        feeReserveEvent(snap.nativeStxMicro, stxFeeReserveUstx()),
+        diskEvent(freeBytes(process.env.JOURNAL_DIR ?? "journal"), DISK_MIN_FREE_MB),
+        journalEvent(takeJournalWriteFailures()),
+        rpcAlert ? fail("rpc-budget", rpcAlert) : null,
+      ].filter((e): e is SafetyEvent => e !== null);
+      if (events.some((e) => e.kind === "trade-cap")) tradeCapAlerted = true;
+      const status = pingStatus(events);
+      if (events.length) {
+        appendJournal({ t: new Date().toISOString(), type: "alerts", status, events });
+        if (status === "fail") console.error(`  ⚠ alert: ${events.filter((e) => e.severity === "fail").map((e) => e.kind).join(", ")}`);
+      }
+      await pingHealthcheck(status, events.length ? formatAlertBody(events, { t: new Date().toISOString() }) : undefined);
     }
   };
 
@@ -1169,7 +1214,12 @@ export async function main() {
   const supervisor = createSupervisor(async ({ error, consecutive }) => {
     console.error(`  ✗ cycle failed (${consecutive} in a row): ${error}`);
     appendJournal({ t: new Date().toISOString(), type: "cycle-error", error, consecutive });
-    await pingHealthcheck("fail");
+    await pingHealthcheck("fail", formatAlertBody([
+      { kind: "cycle-error", severity: "fail", detail: `cycle failed (${consecutive} in a row): ${error}` },
+      ...(consecutive >= CIRCUIT_BREAKER_THRESHOLD
+        ? [{ kind: "circuit-breaker", severity: "fail" as const, detail: `${consecutive} failures in a row ≥ ${CIRCUIT_BREAKER_THRESHOLD}: no new trades until a cycle succeeds` }]
+        : []),
+    ], { t: new Date().toISOString() }));
     if (consecutive >= CIRCUIT_BREAKER_THRESHOLD)
       console.error(`  ⚠ ${consecutive} consecutive failures — circuit breaker active, no new trades until one succeeds. Check RPC/network.`);
   });
@@ -1199,7 +1249,7 @@ export async function main() {
     if (inFlight) {
       console.error("  ⛔ previous cycle still running (past the watchdog) — skipping this cycle");
       appendJournal({ t: new Date().toISOString(), type: "cycle-skipped", reason: "previous cycle still running" });
-      await pingHealthcheck("fail");
+      await pingHealthcheck("fail", formatAlertBody([{ kind: "cycle-skipped", severity: "fail", detail: "the previous cycle is still running past the watchdog" }], { t: new Date().toISOString() }));
       return;
     }
     const started = Date.now();
@@ -1217,7 +1267,7 @@ export async function main() {
     }
     console.error(`  ⛔ CYCLE WATCHDOG — cycle still running after ${CYCLE_TIMEOUT_MS / 1000}s; reported as failed, left to finish, no new cycle until it does`);
     appendJournal({ t: new Date().toISOString(), type: "cycle-timeout", timeoutMs: CYCLE_TIMEOUT_MS });
-    await pingHealthcheck("fail");
+    await pingHealthcheck("fail", formatAlertBody([{ kind: "cycle-timeout", severity: "fail", detail: `cycle still running after ${CYCLE_TIMEOUT_MS / 1000}s; left to finish, no new cycle until it does` }], { t: new Date().toISOString() }));
     void run.then(() => {
       inFlight = null;
       console.error(`  cycle that passed the watchdog finished after ${Math.round((Date.now() - started) / 1000)}s`);

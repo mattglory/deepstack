@@ -44,7 +44,8 @@ const ENV_KEYS_CLEARED = [
   "ALLOCATION_MODE", "EXPERIMENT_BAND_MODE", "MIN_TRADE_VALUE_Y", "STX_FEE_RESERVE", "EXEC_MIN_EDGE_BPS",
   "EXEC_MAX_DEFER", "MAX_CONSECUTIVE_FAILURES", "DLMM_FAIL_STREAK_LIMIT", "FLASH_FAIL_STREAK_LIMIT",
   "DLMM_HALF_WIDTH", "DLMM_TARGET_USD", "DLMM_PIN_HALF_WIDTH", "MAX_POOL_SHARE_BPS", "CYCLE_TIMEOUT_MS",
-  "RESERVATION_MODE", "RPC_BUDGET_PER_MIN", "RPC_BUDGET_ALERT_PCT",
+  "RESERVATION_MODE", "KILL_ALERT_HOURS", "HALT_ALERT_CYCLES", "DISK_MIN_FREE_MB",
+  "RPC_BUDGET_PER_MIN", "RPC_BUDGET_ALERT_PCT",
 ];
 const ENV_BASE: Record<string, string> = {
   APP_DIR: join(TMP, "app"),
@@ -93,6 +94,8 @@ export interface Recorded {
   recenter: { cfg: Record<string, unknown>; live: boolean }[]; // recenterOnce
   journal: Record<string, unknown>[]; // appendJournal entries (cloned at write time)
   health: ("ok" | "fail")[]; // pingHealthcheck statuses, one per cycle end (plus supervisor fails)
+  healthBodies: string[]; // the body sent with each ping ("" when none), same order as `health`
+  journalWriteFailures: { count: number; last: string }; // what takeJournalWriteFailures returns next
   nonceChecks: string[]; // checkNonceSafety addresses
   samples: Record<string, unknown>[]; // recordSample metrics samples
   fetches: string[]; // global fetch URLs
@@ -101,7 +104,7 @@ export interface Recorded {
 }
 export const rec: Recorded = freshRec();
 function freshRec(): Recorded {
-  return { builds: [], contractCalls: [], broadcasts: [], flash: [], recenter: [], journal: [], health: [], nonceChecks: [], samples: [], fetches: [], getWallet: 0, logs: [] };
+  return { builds: [], contractCalls: [], broadcasts: [], flash: [], recenter: [], journal: [], health: [], healthBodies: [], journalWriteFailures: { count: 0, last: "" }, nonceChecks: [], samples: [], fetches: [], getWallet: 0, logs: [] };
 }
 
 // ---- fixtures -----------------------------------------------------------------------------
@@ -338,7 +341,15 @@ mock.module("./nonce-safety.js", {
 mock.module("./journal.js", {
   namedExports: {
     appendJournal: (e: Record<string, unknown>) => void rec.journal.push(structuredClone(e)),
-    pingHealthcheck: async (s: "ok" | "fail" = "ok") => void rec.health.push(s),
+    pingHealthcheck: async (s: "ok" | "fail" = "ok", body?: string) => {
+      rec.healthBodies.push(body ?? "");
+      rec.health.push(s);
+    },
+    takeJournalWriteFailures: () => {
+      const r = rec.journalWriteFailures;
+      rec.journalWriteFailures = { count: 0, last: "" };
+      return r;
+    },
   },
 });
 

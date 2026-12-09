@@ -81,7 +81,9 @@ test("safety halt — session drawdown on cycle 2: zero broadcasts in either cyc
   assert.equal(t2.safe, false);
   assert.match((t2.haltReasons as string[]).join(";"), /session drawdown 40\.00% > 15\.00% limit/);
   assert.equal(t2.rebalance, undefined);
-  assert.deepEqual(rec.health, ["ok", "ok"]);
+  // A drawdown halt needs a human (roadmap D1): the halted cycle pings fail, with the reason.
+  assert.deepEqual(rec.health, ["ok", "fail"]);
+  assert.match(rec.healthBodies[1], /FAIL drawdown-halt: session drawdown 40\.00%/);
 });
 
 test("in band: hold, zero broadcasts", async () => {
