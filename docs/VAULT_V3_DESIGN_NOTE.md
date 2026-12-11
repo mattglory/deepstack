@@ -1,7 +1,7 @@
 # Vault v3: the vault owns the position (design note, draft)
 
 Status: DRAFT for discussion, 2026-10-19; research update 2026-11-05 (sections 2, 6 and 9);
-proposed additions 2026-12-02 (section 11).
+proposed additions 2026-12-02 (section 11); v2 protections mapped 2026-12-06 (section 12).
 Nothing here is built. v3 is the step required before any outside deposit. Agreed 2026-11-05:
 v2 stays a testnet reference and is not deployed to mainnet (section 8); decisions in section 10.
 
@@ -179,6 +179,8 @@ The fee does not use this price (section 3).
    version small.
 5. v2: **agreed 2026-11-05**: not deployed to mainnet (section 8).
 6. Proposed 2026-12-02, not yet agreed: the additions in section 11.
+7. Proposed 2026-12-06, not yet agreed: carrying the v2 protections into v3 as set out in
+   section 12.
 
 ## 11. Proposed additions (2026-12-02, for the founders, not yet agreed)
 
@@ -213,3 +215,56 @@ depositors, and from integration faults found while testing against an external 
 Not proposed: batched deposit and withdrawal epochs. Some vaults settle requests in batches
 because their shares are priced from positions the operator moves. v3 withdraws in kind and
 needs no price (section 3), so there is nothing to front-run on exit.
+
+## 12. v2 protections carried into v3 (2026-12-06, for the founders, not yet agreed)
+
+The v2 fixes in #59 (W-01, W-02, W-03, N5) and #60 (roadmap C10) were closed rather than
+deployed, because v2 is not going to mainnet (section 8). Each one protects against something
+v3 could also get wrong, so each is mapped here. Requested in the review of section 11.
+
+| v2 finding | What went wrong in v2 | In v3 |
+|---|---|---|
+| W-01 recovery sandwich | After a write-off, someone could buy shares cheaply just before a recovery and take part of money that holders had lost | Designed away (below) |
+| W-02 two-step strategy change | A typo address queued as the strategy would have received the next sweep | Keeper change is two-step: queued through the timelock, then accepted by the new keeper |
+| W-03 role separation | `initialize` accepted the deployer as admin or strategy, and one principal in several roles | Same checks at `initialize`, when a role change is queued and when it lands |
+| N5 supply bound | After a price collapse of more than 10,000x a deposit was accepted, and the next settlement overflowed | A floor on assets per share, and overflow tests |
+| C10 deploy bar | The deploy tool defaulted roles to the deployer and did not pin what it deployed | The same pinned plan, deploy and verify procedure |
+
+**W-01 is designed away.** In v3 the deposits never leave the vault (section 1), so there is
+no sweep, no epoch return, no write-off and no recovery, which is the path the attack used.
+The rule it protected still applies, and its tests carry over: a new depositor must never gain
+from value that was in the vault before they joined, or that a holder lost before they joined.
+For in-kind deposits this belongs with the first-depositor and donation work (section 6,
+item 1).
+
+**W-02: two-step keeper change.** The admin queues a new keeper through the timelock; after
+the timelock the new keeper calls an accept function, and only then does the role move. While
+a change is queued but not accepted, rebalances are refused (fail closed) and withdrawals are
+unaffected. A typo address can then never act as keeper; at worst rebalancing stops until the
+admin queues a correct address. A compromised keeper still cannot take funds (section 4), so
+the main gain is that the keeper is always a principal that has shown it controls its key.
+
+**W-03: role separation.** `initialize` refuses an admin or keeper equal to the deployer and
+any principal holding two of admin, keeper and guardian. The same check runs when a role change
+is queued and again when it lands. As in the v2 deploy tool, on mainnet the admin must be a
+native multisig and must not be the agent's hot wallet.
+
+**N5: supply bound.** v3 shares are a pro-rata claim on two tokens and every bin, so the
+products in a withdrawal (shares times each balance) must stay within Clarity's 128-bit range.
+Deposits are refused once the assets per share, in either token, fall below a fixed fraction of
+the launch value (v2 used one ten-thousandth). The exact floor is set with the virtual offset
+(section 6, item 1), and fuzz tests must cover extreme collapses and donations.
+
+**C10: deploy bar.** The v3 deploy tool keeps every rule of the v2 one:
+
+- each command needs exactly one network flag, which must match the node's reported network;
+- roles are given explicitly and never default to the deployer;
+- the plan is built from a clean tree at a stated commit, with a sha256 of every source;
+- mainnet needs `--yes-mainnet` and the plan's own sha;
+- verify checks the on-chain source hashes and roles against the plan;
+- Deny-mode post-conditions on every call where the amounts are known in advance;
+- the multisig signer refuses a wrong chain id or an unusually high fee.
+
+Two items v2 left one-step: guardian and fee-recipient changes. For v3 the proposal is to make
+the fee-recipient change two-step as well, since it decides where fee tokens go. The guardian
+can only pause, so a one-step change through the timelock is enough.
