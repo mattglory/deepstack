@@ -28,6 +28,8 @@ Every variable the code reads from the environment (`.env` on the agent host, or
 | `DLMM_FAIL_STREAK_LIMIT` |  | `2` | m1/agent-cli.ts | Failed DLMM attempts before broadcasts stop until a human resets |
 | `DLMM_HALF_WIDTH` |  | `3` | m1/agent-cli.ts, m1/dlmm-recenter-cli.ts | Fallback DLMM half-width |
 | `DLMM_LIVE` |  | unset | m1/agent-cli.ts | Live agent: 1 = DLMM may broadcast (with the other gate terms) |
+| `DLMM_EXTRA_LIVE` |  | unset | m1/dlmm-pairs.ts | Live agent: 1 = extra DLMM pairs may broadcast (with `DLMM_LIVE` and the other gate terms) |
+| `DLMM_EXTRA_PAIRS` |  | unset | m1/dlmm-pairs.ts | Extra DLMM pairs to manage alongside the primary (pool keys, comma-separated, e.g. `stx-sbtc`; unset = primary only) |
 | `DLMM_MAX_POOL_SHARE_BPS` |  | `1000` | m1/dlmm-recenter-exec.ts |  |
 | `DLMM_MAX_TARGET_USD` |  | `250` | m1/dlmm-recenter-cli.ts, m1/dlmm-recenter-exec.ts | Hard cap on DLMM position size; also caps the re-add |
 | `DLMM_OBSERVE_PAIR` |  | *varies by reader* | m1/agent-cli.ts, m1/dlmm-fees-cli.ts | Live agent: enables the DLMM step for this pair (unset = DLMM off). CLIs use it as a default pair |

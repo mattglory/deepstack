@@ -51,6 +51,7 @@ export const MAINNET_ALLOWLIST: readonly AllowEntry[] = [
   { id: `${DLMM}.dlmm-pool-stx-usdcx-v-2-bps-10`, kind: "counterparty", label: "DLMM STX-USDCx v2 pool", source: "src/m1/dlmm-read.ts:49" },
   { id: `${DLMM}.dlmm-pool-sbtc-usdcx-v-1-bps-10`, kind: "counterparty", label: "DLMM sBTC-USDCx pool", source: "src/m1/dlmm-read.ts:50" },
   { id: `${DLMM}.dlmm-pool-stx-usdcx-v-1-bps-10`, kind: "counterparty", label: "DLMM STX-USDCx v1 pool", source: "src/m1/dlmm-read.ts:55" },
+  { id: `${DLMM}.dlmm-pool-stx-sbtc-v-1-bps-15`, kind: "counterparty", label: "DLMM STX-sBTC pool (extra pair, off by default)", source: "src/m1/dlmm-read.ts:119" },
   // Not referenced in source: observed on chain receiving the protocol fee leg of every
   // xyk-core swap from the agent wallet (132 transfers in the wallet's history, 2026-11-03).
   { id: "SP31C60QVZKZ9CMMZX73TQ3F3ZZNS89YX2DCCFT8P", kind: "counterparty", label: "Bitflow XYK protocol-fee address (observed on chain)", source: "on-chain: xyk-core-v-1-2 swap events" },
