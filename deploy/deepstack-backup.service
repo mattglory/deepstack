@@ -1,0 +1,41 @@
+# Daily encrypted off-host backup of the agent's state (deploy/backup-state.sh, docs/STATE_BACKUP.md).
+# Started by deepstack-backup.timer; run it by hand with: systemctl start deepstack-backup
+#
+# Install (operator, as root), after docs/STATE_BACKUP.md "Install" steps 1-4:
+#   cp deploy/deepstack-backup.service deploy/deepstack-backup.timer /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now deepstack-backup.timer
+
+[Unit]
+Description=DeepStack state backup (encrypted, to a private repo)
+Documentation=https://github.com/mattglory/deepstack/blob/main/docs/STATE_BACKUP.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=deepstack
+Group=deepstack
+# Backup settings only (repo, recipients, deploy key, healthcheck). Never the agent's .env.
+EnvironmentFile=/etc/deepstack/backup.env
+# git and ssh look in $HOME; ProtectHome hides /home, so point it at the state directory.
+Environment=HOME=/var/lib/deepstack-backup
+ExecStart=/bin/bash /opt/deepstack/deploy/backup-state.sh
+TimeoutStartSec=20min
+Nice=10
+IOSchedulingClass=idle
+SyslogIdentifier=deepstack-backup
+
+# The local clone of the backup repo lives in /var/lib/deepstack-backup (created, owned by User).
+StateDirectory=deepstack-backup
+StateDirectoryMode=0700
+# Everything else read-only: it reads /opt/deepstack, it never writes there.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true

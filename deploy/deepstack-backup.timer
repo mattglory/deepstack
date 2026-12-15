@@ -1,0 +1,12 @@
+# Runs deepstack-backup.service once a day (docs/STATE_BACKUP.md).
+[Unit]
+Description=Daily DeepStack state backup
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 UTC
+RandomizedDelaySec=1h
+# A run missed while the server was down happens at the next boot.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
