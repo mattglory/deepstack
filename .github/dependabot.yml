@@ -25,3 +25,8 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+    # CodeQL refuses to run when its init and analyze steps are on different versions (#135/#136
+    # each bumped one step and failed), so both steps always move in one PR.
+    groups:
+      codeql-action:
+        patterns: ["github/codeql-action*"]
