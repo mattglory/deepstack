@@ -1,7 +1,8 @@
 # Vault v3: the vault owns the position (design note, draft)
 
 Status: DRAFT for discussion, 2026-10-19; research update 2026-11-05 (sections 2, 6 and 9);
-proposed additions 2026-12-02 (section 11); v2 protections mapped 2026-12-06 (section 12).
+proposed additions 2026-12-02 (section 11); v2 protections mapped 2026-12-06 (section 12), review R132-1 to R132-5 added 2026-12-21
+(sections 5 and 12).
 Nothing here is built. v3 is the step required before any outside deposit. Agreed 2026-11-05:
 v2 stays a testnet reference and is not deployed to mainnet (section 8); decisions in section 10.
 
@@ -102,6 +103,16 @@ bounded cost, not a loss of principal. The guardian can pause rebalances at once
 As in v2: a 2-of-3 native multisig admin (now proven on testnet), a pause-only guardian and a
 keeper. Changing the keeper, the bounds or the fee goes through the same timelock. There is
 no admin path that moves user funds.
+
+Every role check uses `contract-caller`, never `tx-sender` (review R77-1). With `tx-sender`, a
+role holder who calls any third-party contract could be made to act as admin or keeper through
+it without knowing.
+
+**Replacing the admin** (proposed 2026-12-21, not yet agreed): the same timelock, then the new
+admin, also a native multisig, calls an accept function, as for the keeper (section 12, W-02).
+The W-03 role checks run when the change is queued and again when it lands. The alternative is
+an admin fixed for the life of the contract, which is simpler but leaves no way to replace a
+lost or compromised signer set short of a new vault.
 
 ## 6. Hard problems to solve before building
 
@@ -228,14 +239,17 @@ v3 could also get wrong, so each is mapped here. Requested in the review of sect
 | W-02 two-step strategy change | A typo address queued as the strategy would have received the next sweep | Keeper change is two-step: queued through the timelock, then accepted by the new keeper |
 | W-03 role separation | `initialize` accepted the deployer as admin or strategy, and one principal in several roles | Same checks at `initialize`, when a role change is queued and when it lands |
 | N5 supply bound | After a price collapse of more than 10,000x a deposit was accepted, and the next settlement overflowed | A floor on assets per share, and overflow tests |
-| C10 deploy bar | The deploy tool defaulted roles to the deployer and did not pin what it deployed | The same pinned plan, deploy and verify procedure |
+| C10 deploy bar | The deploy tool defaulted roles to the deployer and did not pin what it deployed | The same pinned plan, deploy and verify procedure, plus `initialize` protection and signing preconditions |
 
 **W-01 is designed away.** In v3 the deposits never leave the vault (section 1), so there is
 no sweep, no epoch return, no write-off and no recovery, which is the path the attack used.
 The rule it protected still applies, and its tests carry over: a new depositor must never gain
 from value that was in the vault before they joined, or that a holder lost before they joined.
 For in-kind deposits this belongs with the first-depositor and donation work (section 6,
-item 1).
+item 1). In v3 the action that moves value is the rebalance, and its protection against being
+sandwiched is the reference-price check in sections 4 and 9 (a fresh Pyth update, a DIA age
+limit, and the active bin within a set distance of both): that is the real v3 counterpart of
+W-01.
 
 **W-02: two-step keeper change.** The admin queues a new keeper through the timelock; after
 the timelock the new keeper calls an accept function, and only then does the role move. While
@@ -263,7 +277,13 @@ the launch value (v2 used one ten-thousandth). The exact floor is set with the v
 - mainnet needs `--yes-mainnet` and the plan's own sha;
 - verify checks the on-chain source hashes and roles against the plan;
 - Deny-mode post-conditions on every call where the amounts are known in advance;
-- the multisig signer refuses a wrong chain id or an unusually high fee.
+- the multisig signer refuses a wrong chain id or an unusually high fee;
+- `initialize` succeeds only once and only when called by the deployer (`contract-caller`), so
+  nobody can front-run it with their own roles if deploy and initialize are separate
+  transactions (DSA-16); the tool checks the roles on chain before the address is announced;
+- signing preconditions before mainnet (DSA-19): the 2-of-3 admin signing proven on hardware
+  wallets, not only on testnet software keys, and the holder of the third key decided (roadmap
+  C15).
 
 Two items v2 left one-step: guardian and fee-recipient changes. For v3 the proposal is to make
 the fee-recipient change two-step as well, since it decides where fee tokens go. The guardian
