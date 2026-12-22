@@ -6,8 +6,8 @@
 //   1. cross-check the on-chain AMM mid against an INDEPENDENT reference,
 //   2. refuse to trade if they diverge beyond a band (possible manipulation),
 //   3. honour venue pause flags, drawdown limits, and a manual kill-switch.
-// Fail-closed: if the external reference is missing, stale, or its two sources disagree, do
-// not trade.
+// Fail-closed: if the external reference is missing, stale, or its two sources disagree, or any
+// value a limit is checked against is not a usable number, do not trade.
 
 import { isKilled } from "./kill.js";
 import { activePool } from "./contracts.js";
@@ -178,9 +178,13 @@ export interface SafetyResult {
   safe: boolean;
   reasons: string[]; // why it is NOT safe (empty when safe)
   divergenceBps: number | null;
-  drawdownBps: number;
+  drawdownBps: number | null; // null = could not be computed (a halt reason)
 }
 
+const isPrice = (n: number): boolean => Number.isFinite(n) && n > 0;
+
+// Every comparison with NaN is false, so `NaN > limit` would pass each limit below. Each value is
+// therefore checked before it is compared, and an unusable one is itself a reason to halt.
 export function assessSafety(input: SafetyInput, params: SafetyParams): SafetyResult {
   const reasons: string[] = [];
 
@@ -192,9 +196,12 @@ export function assessSafety(input: SafetyInput, params: SafetyParams): SafetyRe
   }
 
   let divergenceBps: number | null = null;
+  if (!isPrice(input.poolMid)) reasons.push(`pool price is not usable (${input.poolMid})`);
   if (input.externalMid == null) {
     if (params.requireExternal) reasons.push("no external price reference (fail-closed)");
-  } else {
+  } else if (!isPrice(input.externalMid)) {
+    reasons.push(`external price is not usable (${input.externalMid})`);
+  } else if (isPrice(input.poolMid)) {
     divergenceBps = Math.round(
       (Math.abs(input.poolMid - input.externalMid) / input.externalMid) * 10_000,
     );
@@ -205,14 +212,20 @@ export function assessSafety(input: SafetyInput, params: SafetyParams): SafetyRe
     }
   }
 
-  const drawdownBps =
-    input.sessionStartStx > 0
-      ? Math.max(
-          0,
-          Math.round(((input.sessionStartStx - input.portfolioStx) / input.sessionStartStx) * 10_000),
-        )
-      : 0;
-  if (drawdownBps > params.maxDrawdownBps) {
+  let drawdownBps: number | null = null;
+  if (!Number.isFinite(input.portfolioStx) || !Number.isFinite(input.sessionStartStx)) {
+    // e.g. a capital-flow record with no amount, which makes the withdrawals added back NaN.
+    reasons.push(`drawdown cannot be checked: portfolio ${input.portfolioStx}, baseline ${input.sessionStartStx} (check the capital-flow records)`);
+  } else {
+    drawdownBps =
+      input.sessionStartStx > 0
+        ? Math.max(
+            0,
+            Math.round(((input.sessionStartStx - input.portfolioStx) / input.sessionStartStx) * 10_000),
+          )
+        : 0;
+  }
+  if (drawdownBps !== null && drawdownBps > params.maxDrawdownBps) {
     reasons.push(
       `session drawdown ${(drawdownBps / 100).toFixed(2)}% > ${(params.maxDrawdownBps / 100).toFixed(2)}% limit`,
     );

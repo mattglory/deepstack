@@ -263,6 +263,23 @@ test("C1: an owner withdrawal recorded after the baseline is added back: no fals
   assert.equal(baselineFile().portfolioY, 250, "the withdrawal did not reset the baseline");
 });
 
+test("a capital-flow record with no amount halts instead of hiding a loss (XYK and DLMM), and alerts", async () => {
+  await runAgent(LIVE); // baseline 250, taken now
+  writeFileSync(statePath("CAPITAL_FLOWS_PATH"), JSON.stringify([
+    { t: new Date(Date.now() + 60_000).toISOString(), txid: "0xbad", note: "no stx amount" },
+  ]));
+  resetHarness(down20(), { keepState: true }); // a 20% loss: over the 15% limit
+  Object.assign(process.env, { DLMM_OBSERVE_PAIR: "sbtc-usdcx", DLMM_LIVE: "1" });
+  await runAgent(LIVE);
+  noBroadcast();
+  const t = onlyTick();
+  assert.equal(t.safe, false);
+  assert.match((t.haltReasons as string[]).join(";"), /drawdown cannot be checked/);
+  assert.equal(rec.recenter[0].live, false, "DLMM gated by the same halt");
+  assert.deepEqual(rec.health, ["fail"]);
+  assert.match(rec.healthBodies[0], /FAIL drawdown-halt: drawdown cannot be checked/);
+});
+
 test("C1: a recorded key rotation carries the baseline to the new wallet; an unrecorded wallet change halts", async () => {
   const OLD = "SP000000000000000000002Q6VF78";
   const stored = { portfolioY: 250, t: "2026-11-01T00:00:00.000Z", pair: "sbtc-stx", wallet: OLD };
