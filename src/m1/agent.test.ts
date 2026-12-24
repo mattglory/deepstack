@@ -202,6 +202,32 @@ test("safety: drawdown beyond limit → halt", () => {
   assert.ok(r.reasons.some((x) => x.includes("drawdown")));
 });
 
+// Every comparison with NaN is false, so a value that isn't a number used to pass every limit.
+test("safety: a price or portfolio value that is not a usable number → halt, never a pass", () => {
+  const ok = { poolMid: 350_000, externalMid: 350_000, poolActive: true, portfolioStx: 100, sessionStartStx: 100 };
+  assert.equal(assessSafety(ok, defaultSafetyParams()).safe, true, "control");
+  const cases: [string, Partial<typeof ok>, RegExp][] = [
+    ["pool NaN", { poolMid: NaN }, /pool price is not usable/],
+    ["pool Infinity", { poolMid: Infinity }, /pool price is not usable/],
+    ["pool 0", { poolMid: 0 }, /pool price is not usable/],
+    ["external NaN", { externalMid: NaN }, /external price is not usable/],
+    ["external 0", { externalMid: 0 }, /external price is not usable/],
+    ["portfolio NaN", { portfolioStx: NaN }, /drawdown cannot be checked/],
+    ["portfolio Infinity", { portfolioStx: Infinity }, /drawdown cannot be checked/],
+    ["baseline NaN", { sessionStartStx: NaN }, /drawdown cannot be checked/],
+  ];
+  for (const [name, bad, why] of cases) {
+    const r = assessSafety({ ...ok, ...bad }, defaultSafetyParams());
+    assert.equal(r.safe, false, name);
+    assert.equal(r.reasons.length, 1, name);
+    assert.match(r.reasons[0], why, name);
+  }
+  // Not requiring a reference allows a missing one, not a broken one.
+  const optional = { ...defaultSafetyParams(), requireExternal: false };
+  assert.equal(assessSafety({ ...ok, externalMid: null }, optional).safe, true);
+  assert.equal(assessSafety({ ...ok, externalMid: NaN }, optional).safe, false);
+});
+
 // dlmmLiveGate: regression coverage for the Sep 2026 external-review finding — DLMM
 // recenters used to check only the kill switch and nonce safety before broadcasting, not
 // the same oracle-divergence/drawdown/pool-paused gate (safety.safe) that has always

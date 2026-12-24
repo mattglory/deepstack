@@ -70,7 +70,8 @@ exploit: **the agent never trusts a single price source.** Before any trade, eac
 2. Fetches an **independent reference price** (CoinGecko) for the pair's two assets.
 3. Computes divergence; if it exceeds a band (default 5%), trading **halts** — a
    diverging pool price during thin volume is the signature of manipulation.
-4. **Fails closed**: if the external reference is unavailable, the agent does not trade.
+4. **Fails closed**: if the external reference is unavailable, or a price, the portfolio value or
+   the drawdown baseline is not a usable number, the agent does not trade.
 5. Also honours the venue's own `pool-status` flag (paused pool → no trading).
 
 Live output (observe mode): divergences of 0.07%–0.70% against the 5% band, SAFE
